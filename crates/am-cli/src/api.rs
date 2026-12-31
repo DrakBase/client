@@ -29,6 +29,7 @@ use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::console;
 use crate::credentials::{ServerUrl, Token};
 use crate::home::AppSlug;
 
@@ -98,6 +99,13 @@ impl Api {
 
     pub fn whoami(&self) -> Result<WhoAmI, ApiError> {
         let request = self.request(Method::GET, "/api/v1/publish/whoami");
+        Ok(self.json(request)?.body)
+    }
+
+    /// Les apps que le jeton voit, dans l'ordre de leur nom. Un serveur 0.6.0 ou plus ancien
+    /// n'a pas cette route, et répond `not_found`.
+    pub fn apps(&self) -> Result<Vec<AppInfo>, ApiError> {
+        let request = self.request(Method::GET, "/api/v1/publish/apps");
         Ok(self.json(request)?.body)
     }
 
@@ -462,7 +470,8 @@ pub struct Upload<'a> {
     pub sha256: &'a str,
 }
 
-/// Progression d'un envoi, sur une ligne réécrite de la sortie d'erreur, seulement au terminal.
+/// Progression d'un envoi : pour l'auditeur s'il y en a un, sinon sur une ligne réécrite de la
+/// sortie d'erreur, seulement au terminal.
 struct Progress {
     label: String,
     total: u64,
@@ -481,11 +490,17 @@ impl Progress {
     }
 
     fn show(&mut self, sent: u64) {
-        if !self.terminal
+        let listener = console::listener();
+        if (listener.is_none() && !self.terminal)
             || self
                 .shown
                 .is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL && sent < self.total)
         {
+            return;
+        }
+        if let Some(listener) = listener {
+            listener.progress(&self.label, sent, self.total);
+            self.shown = Some(Instant::now());
             return;
         }
         let percent = (sent * 100).checked_div(self.total).unwrap_or(100);
@@ -503,7 +518,7 @@ impl Progress {
 
     /// Efface la ligne après un envoi réussi ; la garde, terminée, après un échec.
     fn finish(&mut self, success: bool) {
-        if self.terminal && self.shown.is_some() {
+        if self.terminal && self.shown.is_some() && console::listener().is_none() {
             if success {
                 eprint!("\r\x1b[2K");
             } else {
@@ -770,6 +785,26 @@ mod tests {
             "description": "", "screenshots": [], "keys": [],
             "latest": {"stable": "1.2.0", "beta": null},
         })
+    }
+
+    /// La liste est celle du jeton : limité à une app, il ne voit qu'elle.
+    #[test]
+    fn the_apps_of_the_token_are_listed() {
+        let (server, api, _) = fake_server("swift");
+        let slugs = |api: &Api| -> Vec<String> {
+            api.apps()
+                .unwrap()
+                .into_iter()
+                .map(|app| app.slug)
+                .collect()
+        };
+        let known = server.state().apps.len();
+        assert_eq!(slugs(&api).len(), known);
+        assert!(slugs(&api).contains(&"test-app".to_owned()));
+        for token in &mut server.state().tokens {
+            token.app = Some("test-app".to_owned());
+        }
+        assert_eq!(slugs(&api), ["test-app"]);
     }
 
     /// Un champ du contrat qui manque n'est pas remplacé par une valeur par défaut : la réponse

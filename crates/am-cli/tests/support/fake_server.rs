@@ -435,6 +435,7 @@ impl Logged {
 fn router(state: SharedState) -> Router {
     Router::new()
         .route("/api/v1/publish/whoami", get(whoami))
+        .route("/api/v1/publish/apps", get(app_list))
         .route(
             "/api/v1/publish/apps/{app}",
             get(app_info).patch(update_app),
@@ -593,6 +594,7 @@ async fn whoami(Shared(state): Shared<SharedState>, headers: HeaderMap) -> Respo
                 email: token.user_email,
                 name: token.user_name,
                 role: token.role,
+                totp_enabled: false,
             },
             token: WhoAmIToken {
                 name: token.name,
@@ -604,6 +606,23 @@ async fn whoami(Shared(state): Shared<SharedState>, headers: HeaderMap) -> Respo
             public_url: state.public_url.clone().unwrap_or(state.url.clone()),
         })
         .into_response(),
+    }
+}
+
+async fn app_list(Shared(state): Shared<SharedState>, headers: HeaderMap) -> Response {
+    let state = lock(&state);
+    match authorize(&state, &headers, None, None) {
+        Err(refusal) => refusal.into_response(),
+        Ok(token) => {
+            let mut apps: Vec<AppInfo> = state
+                .apps
+                .values()
+                .filter(|app| token.app.as_ref().is_none_or(|only| *only == app.slug))
+                .map(|app| app_json(app, &state.url))
+                .collect();
+            apps.sort_by_key(|app| app.name.to_lowercase());
+            Json(apps).into_response()
+        }
     }
 }
 

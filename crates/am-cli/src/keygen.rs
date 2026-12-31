@@ -1,8 +1,8 @@
 //! `drakbase keygen <app>` : paire de clés de l'app et clé de secours, au format Tauri, avec des
 //! mots de passe tirés au hasard que personne ne tape. Les deux clés et leurs mots de passe vont
-//! dans KeePassXC, d'où ils sont relus avant toute autre chose ; ce Mac garde la clé principale,
-//! son mot de passe dans le trousseau, et les deux clés publiques. La clé secrète de secours ne
-//! reste que dans KeePassXC. La clé secrète principale sert aussi de `TAURI_SIGNING_PRIVATE_KEY`
+//! dans le gestionnaire de mots de passe (KeePassXC, 1Password ou Bitwarden), d'où ils sont relus
+//! avant toute autre chose ; ce Mac garde la clé principale, son mot de passe dans le trousseau, et
+//! les deux clés publiques. La clé secrète de secours ne reste que dans le gestionnaire. La clé secrète principale sert aussi de `TAURI_SIGNING_PRIVATE_KEY`
 //! pour une app Tauri, avec `drakbase exec`.
 
 use std::fs;
@@ -19,8 +19,8 @@ use crate::backup;
 use crate::credentials::Secrets;
 use crate::files;
 use crate::home::{AppSlug, Home, HomeArgs, KeyRole};
-use crate::keepassxc::{self, KeePassXc, KeyEntry, VaultArgs};
 use crate::password::{Lines, PasswordSource, Terminal};
+use crate::vault::{KeyEntry, Vault, VaultArgs};
 
 /// Octets tirés au hasard pour le mot de passe d'une clé : 160 bits.
 const PASSWORD_BYTES: usize = 20;
@@ -31,7 +31,8 @@ pub struct Args {
     #[arg(value_name = "APP")]
     app: AppSlug,
 
-    /// Lit le mot de passe de la base KeePassXC sur l'entrée standard, plutôt qu'au terminal
+    /// Lit sur l'entrée standard, plutôt qu'au terminal, le mot de passe du gestionnaire s'il en
+    /// demande un : celui de la base KeePassXC, ou le mot de passe principal de Bitwarden
     #[arg(long)]
     password_stdin: bool,
 
@@ -45,16 +46,17 @@ pub struct Args {
 pub fn run(args: Args) -> Result<ExitCode> {
     let home = args.home.resolve()?;
     let app = &args.app;
-    create(&home, app, &args.vault, args.password_stdin)?;
-    println!();
-    println!(
+    let mut source = password_source(args.password_stdin);
+    create(&home, app, &args.vault, source.as_mut())?;
+    say!();
+    say!(
         "Ensuite : « drakbase init {app} », à la racine du projet de l'app, y inscrit les clés publiques et déclare l'app sur le serveur."
     );
     Ok(ExitCode::SUCCESS)
 }
 
-/// Les mots de passe à saisir : celui de la base KeePassXC, puis ceux des clés s'il en faut. Au
-/// terminal, ou une ligne chacun sur l'entrée standard.
+/// Les mots de passe à saisir : celui du gestionnaire s'il en demande un, puis ceux des clés s'il
+/// en faut. Au terminal, ou une ligne chacun sur l'entrée standard.
 pub(crate) fn password_source(password_stdin: bool) -> Box<dyn PasswordSource> {
     if password_stdin {
         Box::new(Lines(io::stdin().lock()))
@@ -66,16 +68,16 @@ pub(crate) fn password_source(password_stdin: bool) -> Box<dyn PasswordSource> {
     }
 }
 
-/// Crée la paire de clés de l'app et sa clé de secours, les sauvegarde dans KeePassXC et vérifie
-/// la sauvegarde, puis écrit sur ce Mac la clé principale et les deux clés publiques, et range le
-/// mot de passe de la clé principale dans le trousseau. Refuse si l'un des fichiers existe déjà,
-/// ou si KeePassXC a déjà des clés pour cette app : une clé n'est jamais remplacée. `init` s'en
+/// Crée la paire de clés de l'app et sa clé de secours, les sauvegarde dans le gestionnaire et
+/// vérifie la sauvegarde, puis écrit sur ce Mac la clé principale et les deux clés publiques, et
+/// range le mot de passe de la clé principale dans le trousseau. Refuse si l'un des fichiers existe
+/// déjà, ou si le gestionnaire a déjà des clés pour cette app : une clé n'est jamais remplacée. `init` s'en
 /// sert aussi. Rend l'identifiant de la clé principale.
-pub(crate) fn create(
+pub fn create(
     home: &Home,
     app: &AppSlug,
     vault_args: &VaultArgs,
-    password_stdin: bool,
+    source: &mut dyn PasswordSource,
 ) -> Result<KeyId> {
     let main = home.key_files(app, KeyRole::Main);
     let backup = home.key_files(app, KeyRole::Backup);
@@ -91,35 +93,58 @@ pub(crate) fn create(
         );
     }
 
+    let mut vault = Vault::open(home, vault_args, source)?;
+    create_in(home, app, &mut vault)
+}
+
+/// Donne ses clés à une app qui n'en a pas sur ce Mac : celles que le gestionnaire garde déjà, d'un
+/// autre Mac par exemple, sinon de nouvelles.
+pub fn obtain(
+    home: &Home,
+    app: &AppSlug,
+    vault_args: &VaultArgs,
+    source: &mut dyn PasswordSource,
+) -> Result<()> {
+    let mut vault = Vault::open(home, vault_args, source)?;
+    if vault.has_entry(app, KeyRole::Main) {
+        return backup::reinstall(home, app, &vault, false);
+    }
+    create_in(home, app, &mut vault).map(|_| ())
+}
+
+/// Crée les clés dans un gestionnaire déjà ouvert ; aucun fichier de clé n'existe pour l'app.
+fn create_in(home: &Home, app: &AppSlug, vault: &mut Vault) -> Result<KeyId> {
+    let main = home.key_files(app, KeyRole::Main);
+    let backup = home.key_files(app, KeyRole::Backup);
     let secrets = Secrets::select(home)?;
-    let mut source = password_source(password_stdin);
-    let mut vault = KeePassXc::open(home, vault_args, source.as_mut())?;
     let saved: Vec<String> = KeyRole::ALL
         .into_iter()
         .filter(|role| vault.has_entry(app, *role))
-        .map(|role| keepassxc::entry_path(app, role))
+        .map(|role| vault.entry_label(app, role))
         .collect();
     if !saved.is_empty() {
         bail!(
-            "KeePassXC a déjà des clés pour l'app {app} ({}) : « drakbase restore {app} » les réinstalle sur ce Mac. Je n'en crée pas d'autres.",
+            "{} a déjà des clés pour l'app {app} ({}) : « drakbase restore {app} » les réinstalle sur ce Mac. Je n'en crée pas d'autres.",
+            vault.describe(),
             saved.join(", ")
         );
     }
 
-    println!("Création des clés de l'app {app}…");
+    say!("Création des clés de l'app {app}…");
     let main_key = new_key(KeyRole::Main)?;
     let backup_key = new_key(KeyRole::Backup)?;
-    println!("Sauvegarde dans {}…", vault.describe());
+    say!("Sauvegarde dans {}…", vault.describe());
     vault.save(app, &[&main_key, &backup_key])?;
-    println!(
+    say!(
         "✓ entrées « {} » et « {} » écrites et relues : chaque clé s'ouvre avec le mot de passe relu",
-        keepassxc::entry_path(app, KeyRole::Main),
-        keepassxc::entry_path(app, KeyRole::Backup)
+        vault.entry_label(app, KeyRole::Main),
+        vault.entry_label(app, KeyRole::Backup)
     );
 
+    let manager = vault.name();
     let restore = || {
         format!(
-            "les clés sont sauvegardées dans KeePassXC : « drakbase restore {app} » les réinstalle"
+            "les clés sont sauvegardées dans {manager} : « drakbase restore {app} » les réinstalle"
         )
     };
     let dir = home.create_keys_dir().with_context(restore)?;
@@ -136,9 +161,9 @@ pub(crate) fn create(
             &main_key.password,
         )
         .with_context(restore)?;
-    backup::remember(home, app, &vault, main_key.key_id, Some(backup_key.key_id))?;
+    backup::remember(home, app, vault, main_key.key_id, Some(backup_key.key_id))?;
 
-    println!("Clés de l'app {app} créées dans {}", dir.display());
+    say!("Clés de l'app {app} créées dans {}", dir.display());
     for (key, secret) in [
         (
             &main_key,
@@ -150,23 +175,26 @@ pub(crate) fn create(
         ),
         (
             &backup_key,
-            "seulement dans KeePassXC, avec son mot de passe".to_owned(),
+            format!("seulement dans {manager}, avec son mot de passe"),
         ),
     ] {
-        println!();
-        println!(
+        say!();
+        say!(
             "{} : identifiant {}",
             capitalized(key.role.label()),
             key.key_id
         );
-        println!("  secrète  : {secret}");
-        println!("  publique : {}", key.public);
+        say!("  secrète  : {secret}");
+        say!("  publique : {}", key.public);
     }
-    println!();
-    println!("Les clés publiques sont aussi dans les fichiers .key.pub.");
-    println!(
-        "Ta base KeePassXC garde maintenant les clés de l'app {app} : qu'elle soit sauvegardée hors de ce Mac, comme le reste de tes mots de passe."
-    );
+    say!();
+    say!("Les clés publiques sont aussi dans les fichiers .key.pub.");
+    match vault.database() {
+        Some(_) => say!(
+            "Ta base KeePassXC garde maintenant les clés de l'app {app} : qu'elle soit sauvegardée hors de ce Mac, comme le reste de tes mots de passe."
+        ),
+        None => say!("{manager} garde maintenant les clés de l'app {app}."),
+    }
     Ok(main_key.key_id)
 }
 
@@ -177,8 +205,8 @@ fn new_key(role: KeyRole) -> Result<KeyEntry> {
     KeyEntry::new(role, password, &pair.secret, &pair.public)
 }
 
-/// Un mot de passe de clé tiré au hasard, en hexadécimal : personne ne le tape, il va dans
-/// KeePassXC et dans le trousseau.
+/// Un mot de passe de clé tiré au hasard, en hexadécimal : personne ne le tape, il va dans le
+/// gestionnaire et dans le trousseau.
 fn random_password() -> Result<String> {
     let mut bytes = [0u8; PASSWORD_BYTES];
     SystemRandom::new()

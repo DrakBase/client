@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/am-protocol", "crates/am-cli", "crates/am-agent"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -26,6 +26,8 @@ goblin = "0.10.7"
 governor = "0.10.4"
 hex = "0.4.3"
 http-body-util = "0.1.5"
+hyper = "1.12.0"
+hyper-util = "0.1.21"
 indexmap = { version = "2.14.2", features = ["serde"] }
 libc = "0.2.191"
 minisign = "0.10.0"

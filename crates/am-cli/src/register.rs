@@ -81,7 +81,7 @@ impl Registration<'_> {
         let api = &connection.api;
         match self.state(api)? {
             State::Ready(name) => {
-                println!(
+                say!(
                     "✓ app « {name} » sur le serveur, clé {} active",
                     self.key_id
                 );
@@ -92,19 +92,20 @@ impl Registration<'_> {
         }
         let editor = self.editor(connection);
         let url = self.page_url(api.server(), editor.as_deref());
-        println!(
+        say!(
             "· l'app {} n'est pas encore prête sur le serveur : j'ouvre l'administration pour la déclarer, avec sa clé {}. Vérifie que la page montre bien cet identifiant, puis valide :",
-            self.app, self.key_id
+            self.app,
+            self.key_id
         );
         if let Some(editor) = &editor {
-            println!(
+            say!(
                 "· le jeton de l'outil est celui de {editor}, qui n'est pas superadmin : il ne voit que les apps dont il est éditeur. La page l'ajoute comme éditeur de {} dans le même clic",
                 self.app
             );
         }
-        println!("  {url}");
+        say!("  {url}");
         open(&url);
-        println!(
+        say!(
             "En attente de l'administration… (Ctrl-C pour arrêter : « drakbase init {} » reprendra ici)",
             self.app
         );
@@ -114,14 +115,14 @@ impl Registration<'_> {
             thread::sleep(POLL_INTERVAL);
             match self.state(api)? {
                 State::Ready(name) => {
-                    println!(
+                    say!(
                         "✓ app « {name} » déclarée sur le serveur, clé {} active",
                         self.key_id
                     );
                     return Ok(());
                 }
                 State::Unreachable(problem) if !announced => {
-                    println!("! {} : {problem} (j'attends encore)", api.server());
+                    say!("! {} : {problem} (j'attends encore)", api.server());
                     announced = true;
                 }
                 State::Unreachable(_) | State::Pending => {}
@@ -214,7 +215,7 @@ fn open(url: &str) {
         .status()
         .is_ok_and(|status| status.success());
     if !opened {
-        println!("! le navigateur ne s'est pas ouvert : ouvre toi-même l'adresse ci-dessus");
+        say!("! le navigateur ne s'est pas ouvert : ouvre toi-même l'adresse ci-dessus");
     }
 }
 

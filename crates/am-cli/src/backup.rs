@@ -1,7 +1,8 @@
-//! `drakbase backup <app>` sauvegarde dans KeePassXC des clés créées avant que l'outil ne le
-//! fasse lui-même, ou vérifie une sauvegarde déjà faite, et range au passage le mot de passe de la
-//! clé principale dans le trousseau. `drakbase restore <app>` réinstalle les clés depuis
-//! KeePassXC, par exemple sur un nouveau Mac. Les sauvegardes vérifiées sont notées dans
+//! `drakbase backup <app>` sauvegarde dans le gestionnaire de mots de passe (KeePassXC, 1Password
+//! ou Bitwarden) des clés créées avant que l'outil ne le fasse lui-même, ou vérifie une sauvegarde
+//! déjà faite, et range au passage le mot de passe de la clé principale dans le trousseau.
+//! `drakbase restore <app>` réinstalle les clés depuis le gestionnaire, par exemple sur un nouveau
+//! Mac. Les sauvegardes vérifiées sont notées dans
 //! `backups.json`, que lit `doctor`.
 
 use std::collections::BTreeMap;
@@ -20,10 +21,10 @@ use time::format_description::well_known::Rfc3339;
 use crate::credentials::Secrets;
 use crate::files;
 use crate::home::{AppSlug, Home, HomeArgs, KeyRole};
-use crate::keepassxc::{self, KeePassXc, KeyEntry, VaultArgs};
 use crate::keygen;
 use crate::password::PasswordSource;
 use crate::project;
+use crate::vault::{KeyEntry, Vault, VaultArgs};
 
 /// Saisies permises au terminal pour le mot de passe d'une clé existante.
 const ATTEMPTS: usize = 3;
@@ -34,8 +35,9 @@ pub struct BackupArgs {
     #[arg(value_name = "APP")]
     app: AppSlug,
 
-    /// Lit les mots de passe sur l'entrée standard, un par ligne : celui de la base KeePassXC,
-    /// puis ceux des clés à sauvegarder que le trousseau n'a pas, la principale d'abord
+    /// Lit les mots de passe sur l'entrée standard, un par ligne : celui du gestionnaire s'il en
+    /// demande un (base KeePassXC, mot de passe principal de Bitwarden), puis ceux des clés à
+    /// sauvegarder que le trousseau n'a pas, la principale d'abord
     #[arg(long)]
     password_stdin: bool,
 
@@ -57,7 +59,8 @@ pub struct RestoreArgs {
     #[arg(long)]
     backup_key: bool,
 
-    /// Lit le mot de passe de la base KeePassXC sur l'entrée standard, plutôt qu'au terminal
+    /// Lit sur l'entrée standard, plutôt qu'au terminal, le mot de passe du gestionnaire s'il en
+    /// demande un : celui de la base KeePassXC, ou le mot de passe principal de Bitwarden
     #[arg(long)]
     password_stdin: bool,
 
@@ -71,8 +74,13 @@ pub struct RestoreArgs {
 /// Ce que `backups.json` retient de la dernière sauvegarde vérifiée d'une app.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
-    /// La base KeePassXC.
-    pub keepassxc: PathBuf,
+    /// Où : « KeePassXC (<base>) », « 1Password (coffre « Private ») », « Bitwarden (<compte>) ».
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// La base KeePassXC, quand la sauvegarde y est ; seul endroit noté avant 1Password et
+    /// Bitwarden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keepassxc: Option<PathBuf>,
     /// Quand, en RFC 3339.
     pub saved_at: String,
     /// Identifiant de la clé principale sauvegardée.
@@ -83,6 +91,15 @@ pub struct Record {
 }
 
 impl Record {
+    /// Où est la sauvegarde.
+    pub fn place(&self) -> String {
+        match (&self.place, &self.keepassxc) {
+            (Some(place), _) => place.clone(),
+            (None, Some(database)) => format!("KeePassXC ({})", database.display()),
+            (None, None) => "le gestionnaire de mots de passe".to_owned(),
+        }
+    }
+
     /// La date seule : `2026-10-28`.
     pub fn day(&self) -> &str {
         self.saved_at
@@ -108,7 +125,7 @@ pub fn load(home: &Home, app: &AppSlug) -> Result<Option<Record>> {
 pub fn remember(
     home: &Home,
     app: &AppSlug,
-    vault: &KeePassXc,
+    vault: &Vault,
     main: KeyId,
     backup: Option<KeyId>,
 ) -> Result<()> {
@@ -116,7 +133,8 @@ pub fn remember(
     records.insert(
         app.to_string(),
         Record {
-            keepassxc: vault.database().to_owned(),
+            place: Some(vault.describe()),
+            keepassxc: vault.database().map(Path::to_owned),
             saved_at: OffsetDateTime::now_utc().format(&Rfc3339)?,
             main: main.to_hex(),
             backup: backup.map(KeyId::to_hex),
@@ -127,7 +145,19 @@ pub fn remember(
 
 pub fn backup(args: BackupArgs) -> Result<ExitCode> {
     let home = args.home.resolve()?;
-    let app = &args.app;
+    let mut source = keygen::password_source(args.password_stdin);
+    save(&home, &args.app, &args.vault, source.as_mut())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Sauvegarde les clés de ce Mac dans le gestionnaire, ou vérifie leur sauvegarde, et range le mot
+/// de passe de la clé principale dans le trousseau.
+pub fn save(
+    home: &Home,
+    app: &AppSlug,
+    vault_args: &VaultArgs,
+    source: &mut dyn PasswordSource,
+) -> Result<()> {
     let main_files = home.key_files(app, KeyRole::Main);
     let backup_files = home.key_files(app, KeyRole::Backup);
     let main_public = read_key(&main_files.public)?.with_context(|| {
@@ -138,7 +168,7 @@ pub fn backup(args: BackupArgs) -> Result<ExitCode> {
     })?;
     let main_secret = read_key(&main_files.secret)?.with_context(|| {
         format!(
-            "clé secrète principale {} introuvable : « drakbase restore {app} » la réinstalle depuis KeePassXC",
+            "clé secrète principale {} introuvable : « drakbase restore {app} » la réinstalle depuis ta sauvegarde",
             main_files.secret.display()
         )
     })?;
@@ -147,23 +177,23 @@ pub fn backup(args: BackupArgs) -> Result<ExitCode> {
     let main_id = project::key_id(&main_public)?;
     let backup_id = backup_public.as_deref().map(project::key_id).transpose()?;
 
-    let mut source = keygen::password_source(args.password_stdin);
-    let mut vault = KeePassXc::open(&home, &args.vault, source.as_mut())?;
-    let secrets = Secrets::select(&home)?;
+    let mut vault = Vault::open(home, vault_args, source)?;
+    let secrets = Secrets::select(home)?;
+    let manager = vault.name();
 
-    // Ce que KeePassXC garde déjà doit servir, et être la clé de ce Mac.
+    // Ce que le gestionnaire garde déjà doit servir, et être la clé de ce Mac.
     let saved_main = vault.read(app, KeyRole::Main)?;
     let saved_backup = vault.read(app, KeyRole::Backup)?;
     for (entry, local) in [(&saved_main, Some(main_id)), (&saved_backup, backup_id)] {
         let Some(entry) = entry else { continue };
-        let path = keepassxc::entry_path(app, entry.role);
+        let path = vault.entry_label(app, entry.role);
         entry
             .check()
-            .with_context(|| format!("entrée « {path} » de KeePassXC"))?;
+            .with_context(|| format!("entrée « {path} » de {manager}"))?;
         if let Some(local) = local {
             ensure!(
                 entry.key_id == local,
-                "l'entrée « {path} » de KeePassXC garde la clé {}, et ce Mac la clé {local} : vérifie laquelle est la bonne avant d'aller plus loin",
+                "l'entrée « {path} » de {manager} garde la clé {}, et ce Mac la clé {local} : vérifie laquelle est la bonne avant d'aller plus loin",
                 entry.key_id
             );
         }
@@ -177,7 +207,7 @@ pub fn backup(args: BackupArgs) -> Result<ExitCode> {
             stored.clone(),
             saved_main.as_ref().map(|entry| entry.password.clone()),
         ],
-        source.as_mut(),
+        source,
         &main_files.secret,
     )?;
     let mut new_entries = Vec::new();
@@ -196,13 +226,13 @@ pub fn backup(args: BackupArgs) -> Result<ExitCode> {
             secret,
             id,
             &[secrets.key_password(id)?],
-            source.as_mut(),
+            source,
             &backup_files.secret,
         )?;
         new_entries.push(KeyEntry::new(KeyRole::Backup, password, secret, public)?);
     }
 
-    println!(
+    say!(
         "Sauvegarde des clés de l'app {app} dans {}",
         vault.describe()
     );
@@ -210,11 +240,11 @@ pub fn backup(args: BackupArgs) -> Result<ExitCode> {
         vault.save(app, &new_entries.iter().collect::<Vec<_>>())?;
     }
     for role in KeyRole::ALL {
-        let path = keepassxc::entry_path(app, role);
+        let path = vault.entry_label(app, role);
         if new_entries.iter().any(|entry| entry.role == role) {
-            println!("✓ « {path} » écrite et relue : la clé s'ouvre avec le mot de passe relu");
+            say!("✓ « {path} » écrite et relue : la clé s'ouvre avec le mot de passe relu");
         } else if vault.has_entry(app, role) {
-            println!("✓ « {path} » déjà là, relue : la clé s'ouvre avec son mot de passe");
+            say!("✓ « {path} » déjà là, relue : la clé s'ouvre avec son mot de passe");
         }
     }
     if stored.as_deref() != Some(main_password.as_str()) {
@@ -223,7 +253,7 @@ pub fn backup(args: BackupArgs) -> Result<ExitCode> {
             &format!("{} de l'app {app}", KeyRole::Main.label()),
             &main_password,
         )?;
-        println!(
+        say!(
             "✓ mot de passe de la clé principale rangé dans {} : les signatures ne le demanderont plus",
             secrets.key_passwords_place()
         );
@@ -238,46 +268,53 @@ pub fn backup(args: BackupArgs) -> Result<ExitCode> {
     if backup_secret.is_some() && saved_backup_id.is_some() {
         fs::remove_file(&backup_files.secret)
             .with_context(|| format!("suppression de {}", backup_files.secret.display()))?;
-        println!(
-            "✓ clé secrète de secours retirée de ce Mac ({}) : elle n'est plus que dans KeePassXC",
+        say!(
+            "✓ clé secrète de secours retirée de ce Mac ({}) : elle n'est plus que dans {manager}",
             backup_files.secret.display()
         );
     }
-    remember(&home, app, &vault, main_id, saved_backup_id)?;
+    remember(home, app, &vault, main_id, saved_backup_id)?;
     if saved_backup_id.is_none() {
-        println!(
-            "! pas de clé de secours à sauvegarder, ni sur ce Mac ni dans KeePassXC : les apps Swift qui en embarquent une ne pourront pas s'en servir"
+        say!(
+            "! pas de clé de secours à sauvegarder, ni sur ce Mac ni dans {manager} : les apps Swift qui en embarquent une ne pourront pas s'en servir"
         );
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 pub fn restore(args: RestoreArgs) -> Result<ExitCode> {
     let home = args.home.resolve()?;
-    let app = &args.app;
     let mut source = keygen::password_source(args.password_stdin);
-    let vault = KeePassXc::open(&home, &args.vault, source.as_mut())?;
+    let vault = Vault::open(&home, &args.vault, source.as_mut())?;
+    reinstall(&home, &args.app, &vault, args.backup_key)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Réinstalle sur ce Mac les clés que garde le gestionnaire ; avec `backup_key`, la clé secrète de
+/// secours aussi.
+pub fn reinstall(home: &Home, app: &AppSlug, vault: &Vault, backup_key: bool) -> Result<()> {
+    let manager = vault.name();
     let main = vault.read(app, KeyRole::Main)?.with_context(|| {
         format!(
             "{} n'a pas de clé principale pour l'app {app} (entrée « {} »)",
             vault.describe(),
-            keepassxc::entry_path(app, KeyRole::Main)
+            vault.entry_label(app, KeyRole::Main)
         )
     })?;
     let backup = vault.read(app, KeyRole::Backup)?;
     for entry in [Some(&main), backup.as_ref()].into_iter().flatten() {
         entry.check().with_context(|| {
             format!(
-                "entrée « {} » de KeePassXC",
-                keepassxc::entry_path(app, entry.role)
+                "entrée « {} » de {manager}",
+                vault.entry_label(app, entry.role)
             )
         })?;
     }
-    if args.backup_key && backup.is_none() {
+    if backup_key && backup.is_none() {
         bail!(
             "{} n'a pas de clé de secours pour l'app {app} (entrée « {} »)",
             vault.describe(),
-            keepassxc::entry_path(app, KeyRole::Backup)
+            vault.entry_label(app, KeyRole::Backup)
         );
     }
 
@@ -289,19 +326,19 @@ pub fn restore(args: RestoreArgs) -> Result<ExitCode> {
     ];
     if let Some(entry) = &backup {
         wanted.push((backup_files.public.as_path(), entry.public.as_str(), 0o644));
-        if args.backup_key {
+        if backup_key {
             wanted.push((backup_files.secret.as_path(), entry.secret.as_str(), 0o600));
         }
     }
-    // Un fichier déjà là doit être celui de KeePassXC : une clé n'est jamais remplacée.
+    // Un fichier déjà là doit être celui du gestionnaire : une clé n'est jamais remplacée.
     let mut missing = Vec::new();
     for (path, contents, mode) in wanted {
         match read_key(path)? {
             Some(existing) if existing == contents => {
-                println!("· {} : déjà en place", path.display());
+                say!("· {} : déjà en place", path.display());
             }
             Some(_) => bail!(
-                "{} existe déjà et diffère de la clé de KeePassXC : je ne remplace jamais une clé. Si c'est bien celle de KeePassXC qu'il faut, déplace d'abord ce fichier.",
+                "{} existe déjà et diffère de la clé de {manager} : je ne remplace jamais une clé. Si c'est bien celle de {manager} qu'il faut, déplace d'abord ce fichier.",
                 path.display()
             ),
             None => missing.push((path, contents, mode)),
@@ -310,12 +347,12 @@ pub fn restore(args: RestoreArgs) -> Result<ExitCode> {
     home.create_keys_dir()?;
     keygen::write_new(&missing)?;
     for (path, _, _) in &missing {
-        println!("✓ {} réinstallé", path.display());
+        say!("✓ {} réinstallé", path.display());
     }
 
-    let secrets = Secrets::select(&home)?;
+    let secrets = Secrets::select(home)?;
     let mut stored = vec![&main];
-    if args.backup_key {
+    if backup_key {
         stored.extend(&backup);
     }
     for entry in stored {
@@ -324,30 +361,30 @@ pub fn restore(args: RestoreArgs) -> Result<ExitCode> {
             &format!("{} de l'app {app}", entry.role.label()),
             &entry.password,
         )?;
-        println!(
+        say!(
             "✓ mot de passe de la {} rangé dans {}",
             entry.role.label(),
             secrets.key_passwords_place()
         );
     }
     remember(
-        &home,
+        home,
         app,
-        &vault,
+        vault,
         main.key_id,
         backup.as_ref().map(|entry| entry.key_id),
     )?;
-    println!(
+    say!(
         "Clés de l'app {app} réinstallées depuis {}.",
         vault.describe()
     );
-    if args.backup_key {
-        println!(
-            "La clé de secours signe avec --key {} (sign, release). Retire-la de ce Mac une fois la version de transition publiée : KeePassXC la garde.",
+    if backup_key {
+        say!(
+            "La clé de secours signe avec --key {} (sign, release). Retire-la de ce Mac une fois la version de transition publiée : {manager} la garde.",
             backup_files.secret.display()
         );
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 /// Le contenu d'un fichier de clé, sans blanc autour, ou `None` s'il n'existe pas.
@@ -379,7 +416,7 @@ fn opening_password(
             return Ok(typed);
         }
         if source.interactive() {
-            eprintln!("Ce mot de passe n'ouvre pas la clé.");
+            alert!("Ce mot de passe n'ouvre pas la clé.");
         }
     }
     bail!(

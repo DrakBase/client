@@ -20,6 +20,7 @@ use std::process::{Command, ExitCode};
 use am_protocol::signature::KeyId;
 use am_protocol::{Channel, Os, Version};
 use anyhow::{Context, Result};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::api::{self, AppKind, KeyStatus};
@@ -31,6 +32,7 @@ use crate::connection::{
 use crate::credentials::{Secrets, ServerUrl};
 use crate::home::{AppSlug, Home, HomeArgs, KeyRole};
 use crate::pack;
+use crate::probe;
 use crate::project::{
     self, HelperRange, Hints, Json, Project, RangeFit, SwiftManifest, SwiftProject, TauriProject,
 };
@@ -82,7 +84,10 @@ pub struct Args {
 }
 
 /// Ce qu'il faut contrôler : les options de `doctor`, que reprend `init`.
+#[derive(Default)]
 pub struct Options {
+    /// Le dossier du projet ; vide, le dossier courant.
+    pub root: PathBuf,
     pub app: Option<AppSlug>,
     pub plist: Option<PathBuf>,
     pub tauri_config: Option<PathBuf>,
@@ -91,58 +96,138 @@ pub struct Options {
     pub cli: bool,
 }
 
-/// Le compte rendu : une ligne par contrôle, et le décompte des problèmes.
+/// Ce que vaut un contrôle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Ok,
+    /// Une information, qui n'est ni un succès ni un problème.
+    Note,
+    Warning,
+    Problem,
+}
+
+/// La commande de l'outil qui règle ce qu'un contrôle a trouvé : l'app de bureau en fait un bouton.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Remedy {
+    Login,
+    Init,
+    Backup,
+}
+
+impl Remedy {
+    /// La commande que nomme un conseil, s'il en nomme une.
+    fn named_by(advice: &str) -> Option<Self> {
+        // « drakbase init ne modifie que tauri.conf.json » : init n'y peut rien.
+        if advice == PLATFORM_FIX
+            || advice.starts_with("drakbase init n'y touche pas")
+            || advice.starts_with("choisis le certificat")
+        {
+            return None;
+        }
+        [
+            ("drakbase login", Self::Login),
+            ("drakbase backup", Self::Backup),
+            ("drakbase init", Self::Init),
+        ]
+        .into_iter()
+        .find(|(command, _)| advice.contains(command))
+        .map(|(_, remedy)| remedy)
+    }
+}
+
+/// Un contrôle, et ce qu'il a trouvé.
+#[derive(Clone, Debug, Serialize)]
+pub struct Finding {
+    /// Le titre sous lequel `doctor` le range : « Clés », « Serveur »…
+    pub section: &'static str,
+    pub level: Level,
+    pub text: String,
+    pub advice: Option<String>,
+    pub remedy: Option<Remedy>,
+}
+
+/// Ce que le compte rendu affiche au fil des contrôles.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Shown {
+    #[default]
+    Everything,
+    /// Les avertissements et les problèmes seuls.
+    Issues,
+    /// Rien : l'appelant lit les contrôles à la fin.
+    Nothing,
+}
+
+/// Le compte rendu : une ligne par contrôle.
 #[derive(Default)]
 struct Report {
-    problems: usize,
-    warnings: usize,
-    /// Seuls les avertissements et les problèmes s'affichent.
-    quiet: bool,
+    findings: Vec<Finding>,
+    section: &'static str,
+    shown: Shown,
 }
 
 impl Report {
-    fn section(&self, title: &str) {
-        if !self.quiet {
-            println!();
-            println!("{title}");
+    fn section(&mut self, title: &'static str) {
+        self.section = title;
+        if self.shown == Shown::Everything {
+            say!();
+            say!("{title}");
         }
     }
 
     fn ok(&mut self, text: impl AsRef<str>) {
-        if !self.quiet {
-            println!("✓ {}", text.as_ref());
-        }
+        self.add(Level::Ok, text.as_ref(), None);
     }
 
     /// Une information, qui n'est ni un succès ni un problème.
     fn note(&mut self, text: impl AsRef<str>) {
-        if !self.quiet {
-            println!("· {}", text.as_ref());
-        }
+        self.add(Level::Note, text.as_ref(), None);
     }
 
     fn warn(&mut self, text: impl AsRef<str>, advice: Option<&str>) {
-        self.warnings += 1;
-        println!("! {}", text.as_ref());
-        if let Some(advice) = advice {
-            println!("  → {advice}");
-        }
+        self.add(Level::Warning, text.as_ref(), advice);
     }
 
     fn fail(&mut self, text: impl AsRef<str>, advice: Option<&str>) {
-        self.problems += 1;
-        println!("✗ {}", text.as_ref());
-        if let Some(advice) = advice {
-            println!("  → {advice}");
+        self.add(Level::Problem, text.as_ref(), advice);
+    }
+
+    fn add(&mut self, level: Level, text: &str, advice: Option<&str>) {
+        let (mark, issue) = match level {
+            Level::Ok => ("✓", false),
+            Level::Note => ("·", false),
+            Level::Warning => ("!", true),
+            Level::Problem => ("✗", true),
+        };
+        if self.shown == Shown::Everything || (self.shown == Shown::Issues && issue) {
+            say!("{mark} {text}");
+            if let Some(advice) = advice {
+                say!("  → {advice}");
+            }
         }
+        self.findings.push(Finding {
+            section: self.section,
+            level,
+            text: text.to_owned(),
+            advice: advice.map(str::to_owned),
+            remedy: advice.and_then(Remedy::named_by),
+        });
+    }
+
+    fn count(&self, level: Level) -> usize {
+        self.findings
+            .iter()
+            .filter(|finding| finding.level == level)
+            .count()
     }
 
     fn summary(&self) {
-        match (self.problems, self.warnings) {
-            (0, 0) => println!("Tout est prêt."),
-            (0, warnings) => println!("Prêt, avec {warnings} avertissement(s)."),
+        match (self.count(Level::Problem), self.count(Level::Warning)) {
+            (0, 0) => say!("Tout est prêt."),
+            (0, warnings) => say!("Prêt, avec {warnings} avertissement(s)."),
             (problems, warnings) => {
-                println!("{problems} problème(s) à régler, {warnings} avertissement(s).")
+                say!("{problems} problème(s) à régler, {warnings} avertissement(s).")
             }
         }
     }
@@ -150,10 +235,10 @@ impl Report {
 
 /// Ce que le projet dit de l'app, pour les contrôles du serveur et de la signature.
 #[derive(Default)]
-struct Facts {
-    kind: Option<AppKind>,
-    bundle_id: Option<String>,
-    version: Option<Version>,
+pub struct Facts {
+    pub kind: Option<AppKind>,
+    pub bundle_id: Option<String>,
+    pub version: Option<Version>,
     /// `bundle.macOS.signingIdentity` d'une app Tauri, tel que le lisent ses builds macOS.
     signing_identity: Option<String>,
     /// Le fichier qui le donne : `tauri.conf.json`, ou `tauri.macos.conf.json` s'il le change.
@@ -161,16 +246,17 @@ struct Facts {
     /// Ce fichier est celui de la plateforme, qu'`init --sign-id` ne modifie pas.
     signing_in_platform_file: bool,
     /// L'app que désigne l'adresse de vérification du projet.
-    configured_app: Option<AppSlug>,
+    pub configured_app: Option<AppSlug>,
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
     let home = args.home.resolve()?;
     let mut report = Report::default();
-    println!("drakbase {}", project::CLIENT_VERSION);
+    say!("drakbase {}", project::CLIENT_VERSION);
     examine(
         &home,
         &Options {
+            root: PathBuf::new(),
             app: args.app,
             plist: args.plist,
             tauri_config: args.tauri_config,
@@ -180,9 +266,9 @@ pub fn run(args: Args) -> Result<ExitCode> {
         },
         &mut report,
     )?;
-    println!();
+    say!();
     report.summary();
-    Ok(if report.problems == 0 {
+    Ok(if report.count(Level::Problem) == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -193,12 +279,22 @@ pub fn run(args: Args) -> Result<ExitCode> {
 /// s'affichent, puis le décompte.
 pub fn check_quietly(home: &Home, options: &Options) -> Result<()> {
     let mut report = Report {
-        quiet: true,
+        shown: Shown::Issues,
         ..Report::default()
     };
     examine(home, options, &mut report)?;
     report.summary();
     Ok(())
+}
+
+/// Les mêmes contrôles, sans rien afficher : l'app de bureau les range à sa façon.
+pub fn findings(home: &Home, options: &Options) -> Result<Vec<Finding>> {
+    let mut report = Report {
+        shown: Shown::Nothing,
+        ..Report::default()
+    };
+    examine(home, options, &mut report)?;
+    Ok(report.findings)
 }
 
 fn examine(home: &Home, args: &Options, report: &mut Report) -> Result<()> {
@@ -216,7 +312,7 @@ fn examine(home: &Home, args: &Options, report: &mut Report) -> Result<()> {
         stack: args.stack.as_deref(),
         cli: args.cli,
     };
-    let project = match project::detect(Path::new(""), &hints) {
+    let project = match project::detect(&args.root, &hints) {
         Ok(Some(project)) => {
             match &project {
                 Project::Tauri(tauri) => {
@@ -370,7 +466,7 @@ fn connection(secrets: &Secrets, report: &mut Report) -> Option<Connection> {
 }
 
 /// Ce que la configuration du projet dit de l'app, avant tout contrôle.
-fn configured(project: &Project) -> Facts {
+pub fn configured(project: &Project) -> Facts {
     match project {
         Project::Tauri(project) => {
             let config = TauriConfig::read(&project.config).ok();
@@ -633,8 +729,8 @@ fn check_backup(
     }
     match backup::load(home, app) {
         Ok(Some(record)) if record.main == main_id.to_hex() => report.ok(format!(
-            "clés sauvegardées dans KeePassXC ({}), vérifiées le {}",
-            record.keepassxc.display(),
+            "clés sauvegardées dans {}, vérifiées le {}",
+            record.place(),
             record.day()
         )),
         Ok(Some(record)) => report.fail(
@@ -646,7 +742,7 @@ fn check_backup(
         ),
         Ok(None) => report.fail(
             "clés jamais sauvegardées hors de ce Mac : si elles se perdent, plus aucune mise à jour ne pourra être signée",
-            Some(&format!("drakbase backup {app} les range dans KeePassXC, et vérifie la sauvegarde")),
+            Some(&format!("drakbase backup {app} les range dans ton gestionnaire de mots de passe, et vérifie la sauvegarde")),
         ),
         Err(error) => report.fail(format!("{error:#}"), None),
     }
@@ -1503,7 +1599,7 @@ fn check_version(
 
 /// Noms des certificats de signature de code du trousseau, valides ou non : un certificat
 /// auto-signé est « non approuvé », ce qui ne gêne ni codesign ni les mises à jour.
-fn codesigning_identities() -> Result<Vec<String>> {
+pub fn codesigning_identities() -> Result<Vec<String>> {
     if let Some(list) = env::var_os(IDENTITIES_VAR) {
         return Ok(list
             .to_string_lossy()
@@ -1513,10 +1609,12 @@ fn codesigning_identities() -> Result<Vec<String>> {
             .map(str::to_owned)
             .collect());
     }
-    let output = Command::new("/usr/bin/security")
-        .args(["find-identity", "-p", "codesigning"])
-        .output()
-        .context("security find-identity")?;
+    let output = probe::ask(
+        Command::new("/usr/bin/security").args(["find-identity", "-p", "codesigning"]),
+        probe::PATIENCE,
+    )
+    .context("security find-identity")?
+    .context("le trousseau ne répond pas")?;
     let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.split('"').nth(1))
@@ -1549,10 +1647,16 @@ fn check_codesign(facts: &Facts, report: &mut Report) {
     // Le certificat des builds macOS d'une app Tauri, et le fichier qui le donne : dans un fichier
     // de plateforme, il se corrige là, `init --sign-id` n'y écrit pas.
     let source = facts.signing_source.as_deref().unwrap_or("tauri.conf.json");
-    let set_it = if facts.signing_in_platform_file {
-        format!("donne le nom de ton certificat dans {source}")
-    } else {
-        "drakbase init <app> --sign-id \"<nom du certificat>\"".to_owned()
+    let set_it = match names.as_slice() {
+        _ if facts.signing_in_platform_file => {
+            format!("donne le nom de ton certificat dans {source}")
+        }
+        [only] => format!("drakbase init <app> --sign-id \"{only}\""),
+        // Lequel, c'est au développeur de le dire : relancer init n'y suffirait pas.
+        _ => format!(
+            "choisis le certificat de l'app ({}) avec l'option --sign-id de drakbase init",
+            names.join(", ")
+        ),
     };
     match facts.signing_identity.as_deref() {
         Some("-") => report.warn(
@@ -1591,5 +1695,52 @@ fn check_scripts(root: &Path, report: &mut Report) {
     }
     if clean {
         report.ok(format!("{} script(s) sans piège de locale", scripts.len()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_advice_that_names_a_command_gives_its_remedy() {
+        for (advice, remedy) in [
+            ("drakbase init translate l'écrit", Some(Remedy::Init)),
+            (
+                "crée un jeton avec cette portée, puis relance drakbase login",
+                Some(Remedy::Login),
+            ),
+            (
+                "drakbase backup translate l'y range, après l'avoir vérifié",
+                Some(Remedy::Backup),
+            ),
+            (PLATFORM_FIX, None),
+            (
+                "choisis le certificat de l'app (A, B) avec l'option --sign-id de drakbase init",
+                None,
+            ),
+            ("chmod 600 /a/b.key", None),
+        ] {
+            assert_eq!(Remedy::named_by(advice), remedy, "{advice}");
+        }
+    }
+
+    #[test]
+    fn findings_are_kept_without_a_word() {
+        let heard = std::rc::Rc::new(crate::console::tests::Heard::default());
+        let mut report = Report {
+            shown: Shown::Nothing,
+            ..Report::default()
+        };
+        crate::console::listen(heard.clone(), || {
+            report.section("Clés");
+            report.ok("clé principale");
+            report.fail("clé de secours absente", Some("drakbase backup demo"));
+        });
+        assert!(heard.0.borrow().is_empty());
+        assert_eq!(report.findings.len(), 2);
+        let last = &report.findings[1];
+        assert_eq!((last.section, last.level), ("Clés", Level::Problem));
+        assert_eq!(last.remedy, Some(Remedy::Backup));
     }
 }

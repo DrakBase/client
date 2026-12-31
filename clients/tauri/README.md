@@ -11,7 +11,7 @@ L'app d'exemple [`examples/tauri-demo`](../../examples/tauri-demo) applique tout
 ## En bref : `drakbase init`
 
 À la racine de l'app, `drakbase init mon-app` fait les sections 1 et 2, la section 3 sauf le code Rust, et l'installation de la section 4 :
-- il crée les clés si aucune n'existe, et les sauvegarde dans KeePassXC ;
+- il crée les clés si aucune n'existe, et les sauvegarde dans ton gestionnaire de mots de passe (KeePassXC, 1Password ou Bitwarden) ;
 - il complète `tauri.conf.json`, `capabilities/default.json`, `Cargo.toml` et `package.json`, sans toucher au code ni remplacer une clé déjà embarquée ;
 - il déclare l'app et sa clé sur le serveur : l'administration s'ouvre sur une page pré-remplie, à valider ;
 - il affiche ce qui reste à faire (enregistrer les plugins, l'interface, la publication), puis les contrôles de `drakbase doctor` qui ne passent pas encore.
@@ -37,14 +37,14 @@ L'app d'exemple [`examples/tauri-demo`](../../examples/tauri-demo) applique tout
 Une paire de clés par app : avec une clé commune, un serveur compromis pourrait servir une app aux utilisateurs d'une autre.
 
 `drakbase init mon-app` les crée s'il n'y en a pas, comme `drakbase keygen mon-app`. Personne ne choisit ni ne tape leurs mots de passe : l'outil les tire au hasard, puis :
-1. il sauvegarde les deux clés et leurs mots de passe dans ta base KeePassXC, dans le groupe « Drakbase - Apps Market » ; il demande pour cela le mot de passe de la base, et retient la base pour les fois suivantes ;
+1. il sauvegarde les deux clés et leurs mots de passe dans ton gestionnaire de mots de passe, sous « Drakbase - Apps Market » : dans ta base KeePassXC (il demande son mot de passe), dans un coffre 1Password ou dans ton coffre Bitwarden (il demande le mot de passe principal s'il est verrouillé). Il demande le gestionnaire la première fois, et le retient ;
 2. il relit les deux entrées, et vérifie que chaque clé s'ouvre avec le mot de passe relu ;
 3. il écrit, dans `~/.appsmarket/keys/` :
    - `mon-app.key` : la clé privée, chiffrée, au format de Tauri. Elle ne va jamais sur le serveur ni dans un dépôt. Son mot de passe va dans le trousseau macOS ;
    - `mon-app.key.pub` : la clé publique, à mettre dans `tauri.conf.json` et sur le serveur ;
-   - `mon-app.backup.key.pub` : la clé publique de secours. La clé secrète de secours ne reste que dans KeePassXC. Le plugin Tauri n'accepte qu'une clé publique, il ne s'en sert donc pas.
+   - `mon-app.backup.key.pub` : la clé publique de secours. La clé secrète de secours ne reste que dans le gestionnaire. Le plugin Tauri n'accepte qu'une clé publique, il ne s'en sert donc pas.
 
-Si la clé privée est perdue, plus aucune mise à jour ne passera : il faudra que chaque utilisateur réinstalle l'app depuis la page publique. Ta base KeePassXC doit donc être sauvegardée hors de ce Mac. Sur un nouveau Mac, `drakbase restore mon-app` réinstalle les clés depuis KeePassXC.
+Si la clé privée est perdue, plus aucune mise à jour ne passera : il faudra que chaque utilisateur réinstalle l'app depuis la page publique. Une base KeePassXC doit donc être sauvegardée hors de ce Mac. Sur un nouveau Mac, `drakbase restore mon-app` réinstalle les clés depuis le gestionnaire.
 
 **Changer de clé** demande une version de transition : signée avec l'ancienne clé, elle embarque déjà la nouvelle dans `pubkey`. Pour que le serveur la propose aux anciennes installations, au lieu d'une version signée avec la nouvelle clé qu'elles refuseraient, chaque version doit déclarer la clé qu'elle embarque (`trusted_key_ids`, docs/API.md).
 
@@ -149,12 +149,12 @@ fn main() {
 
 ### Installation
 
-L'aide n'est pas publiée sur npm : elle s'installe depuis le dépôt public des clients de DrakBase, par HTTPS. Les versions suivent les étiquettes du dépôt (`v0.6.0`…). Jusqu'à la 0.2, le paquet s'appelait `@appsmarket/tauri`. npm n'en copie que le `package.json` de la racine, les sources de l'aide, ce guide et le `README.md` du dépôt, que npm ajoute toujours. Ses imports (`@tauri-apps/…`, `react`) se résolvent dans les dépendances de l'app, en un seul exemplaire.
+L'aide n'est pas publiée sur npm : elle s'installe depuis le dépôt public des clients de DrakBase, par HTTPS. Les versions suivent les étiquettes du dépôt (`v0.7.0`…). Jusqu'à la 0.2, le paquet s'appelait `@appsmarket/tauri`. npm n'en copie que le `package.json` de la racine, les sources de l'aide, ce guide et le `README.md` du dépôt, que npm ajoute toujours. Ses imports (`@tauri-apps/…`, `react`) se résolvent dans les dépendances de l'app, en un seul exemplaire.
 
 ```json
 {
   "dependencies": {
-    "@drakbase/tauri": "git+https://github.com/DrakBase/client.git#semver:^0.6.0",
+    "@drakbase/tauri": "git+https://github.com/DrakBase/client.git#semver:^0.7.0",
     "@tauri-apps/api": "2.12.4",
     "@tauri-apps/plugin-os": "2.4.0",
     "@tauri-apps/plugin-process": "2.4.0",

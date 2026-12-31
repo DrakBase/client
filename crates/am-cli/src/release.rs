@@ -97,17 +97,17 @@ pub struct Args {
 }
 
 /// Ce que fait `release`, une fois le bundle lu et son certificat contrôlé.
-struct Options<'a> {
-    app: &'a AppSlug,
-    channel: Channel,
-    notes: Option<&'a str>,
-    tauri_config: Option<&'a Path>,
-    publish: bool,
-    force: bool,
-    prune: bool,
-    dmg: bool,
-    output: Option<&'a Path>,
-    key: Option<&'a Path>,
+pub struct Options<'a> {
+    pub app: &'a AppSlug,
+    pub channel: Channel,
+    pub notes: Option<&'a str>,
+    pub tauri_config: Option<&'a Path>,
+    pub publish: bool,
+    pub force: bool,
+    pub prune: bool,
+    pub dmg: bool,
+    pub output: Option<&'a Path>,
+    pub key: Option<&'a Path>,
 }
 
 pub fn run(args: Args) -> Result<ExitCode> {
@@ -161,7 +161,8 @@ pub fn run(args: Args) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn release(
+/// Empaquette, signe et envoie un bundle macOS, `authority` étant le certificat qui le signe.
+pub fn release(
     secrets: &Secrets,
     home: &Home,
     bundle: &Bundle,
@@ -180,9 +181,9 @@ fn release(
     let outputs = pack::Outputs::new(bundle, &dir, options.dmg, true)?;
 
     pack::print_bundle(bundle);
-    println!("Processeurs : {cpus}, artefact {arch}");
-    println!("Certificat  : {authority}");
-    println!();
+    say!("Processeurs : {cpus}, artefact {arch}");
+    say!("Certificat  : {authority}");
+    say!();
 
     let request = Request {
         app: options.app,
@@ -199,11 +200,11 @@ fn release(
     };
     let session = Session::open(secrets, &request)?;
     session.check_bundle_id(bundle.info.identifier.as_deref(), &bundle.path)?;
-    println!();
+    say!();
 
     pack::package(bundle, &outputs, true)?;
     let archive_size = fs::metadata(&outputs.archive)?.len();
-    println!(
+    say!(
         "✓ Archive : {} ({})",
         outputs.archive.display(),
         am_protocol::human_size(archive_size)
@@ -214,7 +215,7 @@ fn release(
         .map(|dmg| fs::metadata(dmg).map(|metadata| (dmg, metadata.len())))
         .transpose()?;
     if let Some((dmg, size)) = dmg_size {
-        println!(
+        say!(
             "✓ DMG : {} ({})",
             dmg.display(),
             am_protocol::human_size(size)
@@ -233,7 +234,7 @@ fn release(
         home,
         secrets,
     )?;
-    println!(
+    say!(
         "✓ Signature : {}, clé {}",
         signed.sig_path.display(),
         sign::describe_key(&signed, options.app)
@@ -302,7 +303,7 @@ mod tests {
         // Le mot de passe de la clé vient des secrets de l'essai, sauf si l'environnement en
         // impose un autre.
         if std::env::var_os(sign::PASSWORD_VAR).is_some() {
-            eprintln!("{} est défini : essai sauté", sign::PASSWORD_VAR);
+            alert!("{} est défini : essai sauté", sign::PASSWORD_VAR);
             return;
         }
         let dir = tempfile::tempdir().unwrap();

@@ -35,11 +35,11 @@ Sans configuration complète, l'updater reste `unavailable` et le dit dans l'int
 
 ## Installation
 
-Le paquet s'installe depuis le dépôt public des clients de DrakBase, par HTTPS : le manifeste de la racine du dépôt (`Package.swift`) expose le produit `DrakBase`. Les versions suivent les étiquettes du dépôt (`v0.6.0`…). Jusqu'à la 0.2, le produit s'appelait `AppsMarketKit`.
+Le paquet s'installe depuis le dépôt public des clients de DrakBase, par HTTPS : le manifeste de la racine du dépôt (`Package.swift`) expose le produit `DrakBase`. Les versions suivent les étiquettes du dépôt (`v0.7.0`…). Jusqu'à la 0.2, le produit s'appelait `AppsMarketKit`.
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/DrakBase/client.git", from: "0.6.0"),
+    .package(url: "https://github.com/DrakBase/client.git", from: "0.7.0"),
 ],
 targets: [
     .executableTarget(name: "MonApp", dependencies: [
@@ -50,8 +50,8 @@ targets: [
 
 - Dans Xcode : File › Add Package Dependencies…, avec la même adresse.
 - `drakbase init <app>`, à la racine du projet :
-  - crée les clés de l'app s'il le faut, et les sauvegarde dans KeePassXC ;
-  - écrit `DrakBaseFeedURL` et `DrakBasePublicKeys` dans l'Info.plist, et renomme ces clés si elles portent encore leur ancien nom ;
+  - crée les clés de l'app s'il le faut, et les sauvegarde dans ton gestionnaire de mots de passe (KeePassXC, 1Password ou Bitwarden) ;
+  - écrit `DrakBaseFeedURL` et `DrakBasePublicKeys` dans l'Info.plist (ou son gabarit `Info.plist.in`, s'il n'y a que lui), et renomme ces clés si elles portent encore leur ancien nom ;
   - déclare l'app et sa clé sur le serveur, par une page pré-remplie de l'administration ;
   - finit par les contrôles de `drakbase doctor` : la configuration, la dépendance, le code ci-dessous, l'app sur le serveur, la sauvegarde des clés et le certificat de signature de code.
 - Pour essayer une modification du paquet avant de l'étiqueter, une app voisine peut le prendre par son chemin : `.package(path: "../DrakBase - Apps Market/clients/swift/DrakBase")`.

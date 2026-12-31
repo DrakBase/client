@@ -49,34 +49,34 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let authority = require_certificate(&bundle.path)?;
 
     print_bundle(&bundle);
-    println!("Certificat  : {authority}");
-    println!();
+    say!("Certificat  : {authority}");
+    say!();
 
     let removed_signature = package(&bundle, &outputs, args.force)?;
-    println!(
+    say!(
         "✓ Archive : {} ({})",
         outputs.archive.display(),
         am_protocol::human_size(fs::metadata(&outputs.archive)?.len())
     );
-    println!(
+    say!(
         "  extraite par /usr/bin/tar : un seul dossier {}, signature de code toujours valide",
         bundle.dir_name()
     );
     if let Some(signature) = removed_signature {
-        println!(
+        say!(
             "  ancienne signature supprimée, elle ne correspondait plus : {}",
             signature.display()
         );
     }
     if let Some(dmg) = &outputs.dmg {
-        println!(
+        say!(
             "✓ DMG : {} ({})",
             dmg.display(),
             am_protocol::human_size(fs::metadata(dmg)?.len())
         );
     }
-    println!();
-    println!(
+    say!();
+    say!(
         "Étape suivante : drakbase sign {} --app <app> --version {}",
         outputs.archive.display(),
         bundle.info.version
@@ -102,30 +102,31 @@ pub(crate) fn output_dir(bundle: &Bundle, output: Option<&Path>) -> Result<PathB
 /// Chemin, identifiant, version et macOS minimal du bundle.
 pub(crate) fn print_bundle(bundle: &Bundle) {
     let info = &bundle.info;
-    println!("Bundle      : {}", bundle.path.display());
+    say!("Bundle      : {}", bundle.path.display());
     if let Some(identifier) = &info.identifier {
-        println!("Identifiant : {identifier}");
+        say!("Identifiant : {identifier}");
     }
     if info.raw_version == info.version.to_string() {
-        println!("Version     : {}", info.version);
+        say!("Version     : {}", info.version);
     } else {
-        println!(
+        say!(
             "Version     : {} (forme canonique de « {} »)",
-            info.version, info.raw_version
+            info.version,
+            info.raw_version
         );
     }
     if let Some(minimum) = &info.minimum_macos {
-        println!("macOS       : {minimum} au minimum");
+        say!("macOS       : {minimum} au minimum");
     }
 }
 
 /// Ce que l'outil lit dans le bundle.
 #[derive(Debug)]
-pub(crate) struct Bundle {
-    pub(crate) path: PathBuf,
+pub struct Bundle {
+    pub path: PathBuf,
     /// Nom du dossier sans `.app` : `Translate` pour `Translate.app`.
-    pub(crate) name: String,
-    pub(crate) info: BundleInfo,
+    pub name: String,
+    pub info: BundleInfo,
 }
 
 impl Bundle {
@@ -134,7 +135,7 @@ impl Bundle {
     }
 }
 
-pub(crate) fn read_bundle(path: &Path) -> Result<Bundle> {
+pub fn read_bundle(path: &Path) -> Result<Bundle> {
     let path = fs::canonicalize(path).with_context(|| format!("bundle {}", path.display()))?;
     let dir_name = path
         .file_name()
@@ -196,7 +197,7 @@ enum CodeSignature {
 
 /// Exige un bundle signé avec un certificat, et dont la signature est valide. Rend le nom du
 /// certificat.
-pub(crate) fn require_certificate(bundle: &Path) -> Result<String> {
+pub fn require_certificate(bundle: &Path) -> Result<String> {
     let output = run_tool(
         Command::new("codesign")
             .arg("-dv")

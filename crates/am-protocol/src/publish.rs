@@ -69,6 +69,10 @@ pub struct WhoAmIUser {
     pub name: String,
     /// `superadmin` ou `editor`.
     pub role: String,
+    /// Le compte a la double authentification : `POST /api/v1/publish/session` accepte son code. Un
+    /// serveur sans cette route ne dit rien, ce qui se lit `false`.
+    #[serde(default)]
+    pub totp_enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,7 +263,9 @@ mod tests {
     #[test]
     fn whoami() {
         let whoami: WhoAmI = round_trip(json!({
-            "user": { "email": "dev@example.fr", "name": "Dev", "role": "editor" },
+            "user": {
+                "email": "dev@example.fr", "name": "Dev", "role": "editor", "totp_enabled": true
+            },
             "token": {
                 "name": "portable", "scopes": ["releases:write", "listing:write"],
                 "app": null, "expires_at": "2027-01-01T00:00:00Z"
@@ -270,13 +276,15 @@ mod tests {
         assert!(whoami.token.has_scope(SCOPE_RELEASES_WRITE));
         assert!(!whoami.token.has_scope(SCOPE_RELEASES_PUBLISH));
         assert_eq!(whoami.token.app, None);
-        // Une portée ou un rôle inconnus de cette version se lisent quand même.
-        let newer = json!({
+        // Une portée ou un rôle inconnus de cette version se lisent quand même. Un serveur plus ancien
+        // ne dit rien de la double authentification : son code seul n'ouvrirait pas de session.
+        let other = json!({
             "user": { "email": "a@b.fr", "name": "", "role": "auditor" },
             "token": { "name": "x", "scopes": ["stats:read"], "app": "demo", "expires_at": "" },
             "max_artifact_bytes": 1, "public_url": "https://maj.example.fr"
         });
-        assert!(serde_json::from_value::<WhoAmI>(newer).is_ok());
+        let other: WhoAmI = serde_json::from_value(other).unwrap();
+        assert!(!other.user.totp_enabled);
     }
 
     #[test]

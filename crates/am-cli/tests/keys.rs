@@ -98,7 +98,7 @@ fn keygen_saves_both_keys_then_keeps_only_the_main_one_here() {
     for expected in [
         main_id.as_str(),
         backup_id.as_str(),
-        "Base KeePassXC retenue",
+        "Sauvegarde des clés retenue pour les fois suivantes : KeePassXC (",
         "« Drakbase - Apps Market/demo - clé principale » et « Drakbase - Apps Market/demo - clé de secours » écrites et relues",
         "seulement dans KeePassXC",
         "drakbase init demo",

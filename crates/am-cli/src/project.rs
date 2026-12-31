@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use crate::api::AppKind;
 use crate::cli_project::CliProject;
 use crate::files;
 use crate::home::AppSlug;
@@ -310,11 +311,8 @@ pub const INFO_KEYS: [InfoKey; 4] = [
     },
 ];
 
-/// Dossiers jamais parcourus : dépendances, constructions, dépôts, tests.
-const SKIPPED_DIRS: [&str; 10] = [
-    ".build",
-    ".git",
-    ".swiftpm",
+/// Dossiers jamais parcourus : dépendances, constructions, tests. Ceux de [`set_apart`] non plus.
+const SKIPPED_DIRS: [&str; 7] = [
     "build",
     "dist",
     "DerivedData",
@@ -344,6 +342,17 @@ pub struct Hints<'a> {
     pub stack: Option<&'a Path>,
     /// `--cli` : une app cli, dont `drakbase.json` est à la racine.
     pub cli: bool,
+}
+
+impl Project {
+    pub fn kind(&self) -> AppKind {
+        match self {
+            Project::Tauri(_) => AppKind::Tauri,
+            Project::Swift(_) => AppKind::Swift,
+            Project::Stack(_) => AppKind::Stack,
+            Project::Cli(_) => AppKind::Cli,
+        }
+    }
 }
 
 pub struct TauriProject {
@@ -442,17 +451,22 @@ fn detect_app(
             Some(path.to_owned())
         }
         None => {
-            let candidates = find_files(dir, |name| name == "Info.plist");
+            let mut candidates = find_files(dir, |name| name == "Info.plist");
+            // Un gabarit que le script de build complète, version ou numéro de build : à défaut
+            // d'Info.plist, c'est lui que le projet garde, s'il se lit tel quel.
+            if candidates.is_empty() {
+                candidates = find_files(dir, |name| name == "Info.plist.in");
+                candidates.retain(|path| plist::Value::from_file(path).is_ok());
+            }
             match candidates.as_slice() {
                 [] => None,
                 [one] => Some(one.clone()),
                 several => bail!(
-                    "plusieurs Info.plist dans le projet ({}) : désigne le bon avec --plist",
+                    "plusieurs Info.plist dans le projet\n{}Désigne le bon avec --plist.",
                     several
                         .iter()
-                        .map(|path| display(path))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                        .map(|path| format!("- {}\n", display(path)))
+                        .collect::<String>()
                 ),
             }
         }
@@ -474,8 +488,18 @@ pub fn display(path: &Path) -> String {
     }
 }
 
+/// Vrai pour un dossier qui n'est pas du projet lui-même : caché (`.git`, `.build`, `.claude`), ou un
+/// autre worktree du dépôt, qui contient une seconde copie de tous ses fichiers. Le `.git` d'un
+/// worktree est un fichier, qui dit où est le dépôt ; celui d'un sous-module aussi, mais il désigne
+/// `modules/`.
+pub fn set_apart(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        || fs::read_to_string(dir.join(".git")).is_ok_and(|link| link.contains("/worktrees/"))
+}
+
 /// Les fichiers du projet dont le nom convient, hors des dossiers de dépendances, de
-/// construction et des bundles (`.app`), triés.
+/// construction, des autres worktrees et des bundles (`.app`), triés.
 pub fn find_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
     walk(dir, 0, &wanted, &mut found);
@@ -505,6 +529,7 @@ fn walk(dir: &Path, depth: usize, wanted: &impl Fn(&str) -> bool, found: &mut Ve
         };
         if kind.is_dir() {
             let skipped = SKIPPED_DIRS.contains(&name.as_str())
+                || set_apart(&path)
                 || [".app", ".xcodeproj", ".xcassets", ".xcworkspace"]
                     .iter()
                     .any(|suffix| name.ends_with(suffix));
@@ -815,6 +840,8 @@ mod tests {
         .unwrap();
         fs::create_dir_all(dir.path().join("scripts")).unwrap();
         fs::write(dir.path().join("scripts/Info.plist"), "<plist/>").unwrap();
+        // Un gabarit ne sert qu'à défaut d'Info.plist.
+        fs::write(dir.path().join("Info.plist.in"), "<plist/>").unwrap();
         // Un bundle construit n'est pas un Info.plist du projet.
         fs::create_dir_all(dir.path().join("dist/Demo.app/Contents")).unwrap();
         fs::write(
@@ -834,6 +861,29 @@ mod tests {
         fs::write(dir.path().join("Resources/Info.plist"), "<plist/>").unwrap();
         let several = detect(dir.path(), &none).err().unwrap().to_string();
         assert!(several.contains("--plist"), "{several}");
+        fs::remove_dir_all(dir.path().join("Resources")).unwrap();
+
+        // Un autre worktree du dépôt a les mêmes fichiers : ils ne sont pas de ce projet.
+        for (worktree, link) in [
+            (".claude/worktrees/essai", None),
+            ("essais/autre", Some("gitdir: /p/.git/worktrees/autre\n")),
+        ] {
+            let copy = dir.path().join(worktree);
+            fs::create_dir_all(&copy).unwrap();
+            fs::write(copy.join("Info.plist"), "<plist/>").unwrap();
+            if let Some(link) = link {
+                fs::write(copy.join(".git"), link).unwrap();
+            }
+        }
+        assert_eq!(
+            find_files(dir.path(), |name| name == "Info.plist"),
+            [dir.path().join("scripts/Info.plist")]
+        );
+        // Un sous-module, lui, en est.
+        let link = "gitdir: ../../.git/modules/autre\n";
+        fs::write(dir.path().join("essais/autre/.git"), link).unwrap();
+        assert_eq!(find_files(dir.path(), |name| name == "Info.plist").len(), 2);
+        fs::remove_dir_all(dir.path().join("essais")).unwrap();
 
         fs::create_dir_all(dir.path().join("src-tauri")).unwrap();
         fs::write(dir.path().join("src-tauri/tauri.conf.json"), "{}").unwrap();
@@ -845,6 +895,25 @@ mod tests {
             }
             _ => panic!("app Tauri attendue"),
         }
+    }
+
+    #[test]
+    fn a_readable_template_stands_in_for_the_info_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Package.swift"), "// swift\n").unwrap();
+        let template = dir.path().join("Info.plist.in");
+        let plist_of = || match detect(dir.path(), &Hints::default()).unwrap() {
+            Some(Project::Swift(project)) => project.plist,
+            _ => panic!("app Swift attendue"),
+        };
+        fs::write(&template, "@@VERSION@@ <plist").unwrap();
+        assert_eq!(plist_of(), None);
+        fs::write(
+            &template,
+            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleVersion</key><string>__BUILD__</string></dict></plist>"#,
+        )
+        .unwrap();
+        assert_eq!(plist_of(), Some(template.clone()));
     }
 
     #[test]
@@ -1037,6 +1106,21 @@ mod tests {
             }
             let cited: usize = texts.iter().map(|path| citations(path)).sum();
             assert!(cited >= 8, "{cited} versions citées seulement");
+        }
+        // L'app de bureau contient l'outil : elle en porte la version. Elle aussi reste privée.
+        if root.join("desktop").is_dir() {
+            for file in ["desktop/package.json", "desktop/src-tauri/tauri.conf.json"] {
+                assert_eq!(
+                    Json::read(&root.join(file))
+                        .unwrap()
+                        .get(&["version"])
+                        .and_then(Json::as_str),
+                    Some(CLIENT_VERSION),
+                    "{file}"
+                );
+            }
+            let manifest = fs::read_to_string(root.join("desktop/src-tauri/Cargo.toml")).unwrap();
+            assert!(manifest.contains(&format!("\nversion = \"{CLIENT_VERSION}\"\n")));
         }
 
         // Le manifeste de la racine et les guides des clients, que lisent ceux qui les installent,

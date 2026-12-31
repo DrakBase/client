@@ -1,41 +1,32 @@
-//! Sauvegarde des clés dans KeePassXC, par `keepassxc-cli`, l'outil en ligne de commande fourni
-//! avec l'app. Chaque clé y a son entrée, dans le groupe « Drakbase - Apps Market » de ta base :
-//! l'identifiant de la clé en nom d'utilisateur, son mot de passe, et dans les notes la clé secrète
-//! et la clé publique au format Tauri. Une entrée écrite est relue, et sa clé ouverte avec le mot
-//! de passe relu : une sauvegarde ne compte que si elle sert.
+//! KeePassXC, par `keepassxc-cli`, l'outil en ligne de commande fourni avec l'app : les entrées
+//! des clés vont dans le groupe « Drakbase - Apps Market », à la racine de la base (voir
+//! [`crate::vault`]).
 //!
 //! Le mot de passe de la base est demandé une fois par commande, puis passé à keepassxc-cli sur
-//! son entrée standard ; il n'est jamais écrit. La base choisie est retenue dans `config.json`,
-//! dans le dossier de l'outil.
+//! son entrée standard ; il n'est jamais écrit. La base choisie est retenue dans `config.json`.
 
 use std::env;
-use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use am_protocol::signature::{KeyId, PublicKey};
-use am_protocol::signing;
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::files;
-use crate::home::{AppSlug, Home, KeyRole};
 use crate::password::{self, PasswordSource};
-use crate::sign;
+use crate::vault::{Config, GROUP, Manager, RawEntry, Store};
 
-/// Groupe des entrées, à la racine de la base.
-pub const GROUP: &str = "Drakbase - Apps Market";
 /// Chemin de keepassxc-cli, à la place de la recherche : pour une installation ailleurs que dans
 /// Applications.
 pub const CLI_VAR: &str = "APPSMARKET_KEEPASSXC_CLI";
 /// keepassxc-cli est dans l'app.
 const CLI_IN_APP: &str = "KeePassXC.app/Contents/MacOS/keepassxc-cli";
 
-/// Options des commandes qui sauvegardent ou relisent les clés dans KeePassXC.
+/// Options de KeePassXC, des commandes qui sauvegardent ou relisent les clés.
 #[derive(clap::Args, Clone, Default)]
-pub struct VaultArgs {
+#[group(skip)]
+pub struct Args {
     /// Base KeePassXC des sauvegardes (.kdbx), retenue pour les fois suivantes [défaut : celle
     /// retenue, sinon demandée]
     #[arg(long = "keepassxc", value_name = "FICHIER")]
@@ -51,8 +42,7 @@ pub struct VaultArgs {
     yubikey: Option<String>,
 }
 
-impl VaultArgs {
-    #[cfg(test)]
+impl Args {
     pub fn database(path: &Path) -> Self {
         Self {
             database: Some(path.to_owned()),
@@ -60,10 +50,14 @@ impl VaultArgs {
         }
     }
 
+    /// Vrai si une option de KeePassXC est donnée : elle désigne ce gestionnaire.
+    pub fn given(&self) -> bool {
+        self.database.is_some() || self.key_file.is_some() || self.yubikey.is_some()
+    }
+
     /// La base des options, sinon celle retenue, sinon celle que tu indiques, avec la dernière
     /// qu'a ouverte KeePassXC comme proposition.
-    fn settings(&self, home: &Home) -> Result<Settings> {
-        let remembered = load_config(home)?.keepassxc;
+    fn settings(&self, remembered: Option<Settings>) -> Result<Settings> {
         let mut settings = match (&self.database, remembered) {
             (Some(database), Some(remembered)) if remembered.database == *database => remembered,
             (Some(database), _) => Settings::of(database.clone()),
@@ -82,7 +76,7 @@ impl VaultArgs {
 
 /// La base KeePassXC, et ce qui l'ouvre en plus de son mot de passe.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Settings {
+pub struct Settings {
     database: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key_file: Option<PathBuf>,
@@ -91,43 +85,17 @@ struct Settings {
 }
 
 impl Settings {
-    fn of(database: PathBuf) -> Self {
+    pub fn database(&self) -> &Path {
+        &self.database
+    }
+
+    pub(crate) fn of(database: PathBuf) -> Self {
         Self {
             database,
             key_file: None,
             yubikey: None,
         }
     }
-}
-
-/// `config.json` du dossier de l'outil.
-#[derive(Default, Serialize, Deserialize)]
-struct Config {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    keepassxc: Option<Settings>,
-}
-
-fn load_config(home: &Home) -> Result<Config> {
-    let config = files::read_json(
-        &home.config_file(),
-        " : corrige-le, ou retire-le pour que l'outil redemande la base KeePassXC",
-    )?;
-    Ok(config.unwrap_or_default())
-}
-
-/// Retient la base pour les fois suivantes, si elle a changé.
-fn remember(home: &Home, settings: &Settings) -> Result<()> {
-    let mut config = load_config(home)?;
-    if config.keepassxc.as_ref() == Some(settings) {
-        return Ok(());
-    }
-    config.keepassxc = Some(settings.clone());
-    files::write_private_json(&home.config_file(), &config)?;
-    println!(
-        "Base KeePassXC retenue pour les fois suivantes : {}",
-        settings.database.display()
-    );
-    Ok(())
 }
 
 /// Demande la base au terminal ; une réponse vide prend la dernière qu'a ouverte KeePassXC.
@@ -165,7 +133,7 @@ fn typed_path(answer: &str) -> Option<PathBuf> {
 }
 
 /// La dernière base qu'a ouverte KeePassXC, d'après ses réglages, si elle existe encore.
-fn last_database() -> Option<PathBuf> {
+pub fn last_database() -> Option<PathBuf> {
     let home = env::home_dir()?;
     [
         "Library/Caches/KeePassXC/keepassxc.ini",
@@ -188,7 +156,7 @@ fn parse_last_database(ini: &str) -> Option<PathBuf> {
 }
 
 /// keepassxc-cli : celui de `APPSMARKET_KEEPASSXC_CLI`, sinon celui de l'app, sinon celui du PATH.
-fn find_cli() -> Result<PathBuf> {
+pub fn find_cli() -> Result<PathBuf> {
     if let Some(path) = env::var_os(CLI_VAR).filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(path));
     }
@@ -209,32 +177,24 @@ fn find_cli() -> Result<PathBuf> {
         })
 }
 
-/// Titre de l'entrée d'une clé : « translate - clé principale ».
-fn title(app: &AppSlug, role: KeyRole) -> String {
-    format!("{app} - {}", role.label())
-}
-
-/// Chemin de l'entrée d'une clé dans la base, pour keepassxc-cli et les messages.
-pub fn entry_path(app: &AppSlug, role: KeyRole) -> String {
-    format!("{GROUP}/{}", title(app, role))
-}
-
 /// Une base KeePassXC ouverte : keepassxc-cli, la base et son mot de passe, gardé en mémoire le
 /// temps de la commande.
 pub struct KeePassXc {
     cli: PathBuf,
     settings: Settings,
     password: String,
-    /// Titres des entrées du groupe des clés, ou `None` tant que le groupe n'existe pas.
-    titles: Option<Vec<String>>,
 }
 
 impl KeePassXc {
-    /// Trouve keepassxc-cli, choisit la base, demande son mot de passe, et vérifie qu'il l'ouvre en
-    /// lisant le groupe des clés. La base est alors retenue pour les fois suivantes.
-    pub fn open(home: &Home, args: &VaultArgs, source: &mut dyn PasswordSource) -> Result<Self> {
+    /// Trouve keepassxc-cli, choisit la base et demande son mot de passe. Il n'est vérifié qu'à la
+    /// première lecture : celle des titres, par [`crate::vault::Vault`].
+    pub fn open(
+        args: &Args,
+        remembered: Option<Settings>,
+        source: &mut dyn PasswordSource,
+    ) -> Result<Self> {
         let cli = find_cli()?;
-        let settings = args.settings(home)?;
+        let settings = args.settings(remembered)?;
         ensure!(
             settings.database.is_file(),
             "base KeePassXC {} introuvable",
@@ -251,112 +211,11 @@ impl KeePassXc {
             "Mot de passe de la base KeePassXC {} : ",
             settings.database.display()
         ))?;
-        let mut vault = Self {
+        Ok(Self {
             cli,
             settings,
             password,
-            titles: None,
-        };
-        let root = vault.run("ls", &[], &[], None)?;
-        if root
-            .lines()
-            .any(|line| line.trim_end() == format!("{GROUP}/"))
-        {
-            let titles = vault.run("ls", &[], &[GROUP.to_owned()], None)?;
-            vault.titles = Some(titles.lines().map(str::to_owned).collect());
-        }
-        remember(home, &vault.settings)?;
-        Ok(vault)
-    }
-
-    /// Le fichier de la base.
-    pub fn database(&self) -> &Path {
-        &self.settings.database
-    }
-
-    /// « KeePassXC (<base>) ».
-    pub fn describe(&self) -> String {
-        format!("KeePassXC ({})", self.settings.database.display())
-    }
-
-    pub fn has_entry(&self, app: &AppSlug, role: KeyRole) -> bool {
-        let title = title(app, role);
-        self.titles
-            .as_ref()
-            .is_some_and(|titles| titles.contains(&title))
-    }
-
-    /// L'entrée d'une clé, lue dans la base, ou `None` si elle n'y est pas. Son contenu est lu,
-    /// pas encore vérifié : voir [`KeyEntry::check`].
-    pub fn read(&self, app: &AppSlug, role: KeyRole) -> Result<Option<KeyEntry>> {
-        if !self.has_entry(app, role) {
-            return Ok(None);
-        }
-        let path = entry_path(app, role);
-        let text = self.run(
-            "show",
-            &[
-                "-s".to_owned(),
-                "-a".to_owned(),
-                "Password".to_owned(),
-                "-a".to_owned(),
-                "UserName".to_owned(),
-                "-a".to_owned(),
-                "Notes".to_owned(),
-            ],
-            std::slice::from_ref(&path),
-            None,
-        )?;
-        let (password, rest) = text.split_once('\n').unwrap_or((&text, ""));
-        let (username, notes) = rest.split_once('\n').unwrap_or((rest, ""));
-        KeyEntry::parse(role, username, password, notes)
-            .map(Some)
-            .with_context(|| format!("entrée « {path} » de KeePassXC"))
-    }
-
-    /// Écrit ces entrées, qui ne doivent pas exister encore, dans le groupe des clés, créé s'il
-    /// manque ; puis relit chacune, et vérifie que sa clé s'ouvre avec le mot de passe relu.
-    pub fn save(&mut self, app: &AppSlug, entries: &[&KeyEntry]) -> Result<()> {
-        for entry in entries {
-            entry.check()?;
-            ensure!(
-                !self.has_entry(app, entry.role),
-                "l'entrée « {} » existe déjà dans KeePassXC : je ne la remplace pas",
-                entry_path(app, entry.role)
-            );
-        }
-        if self.titles.is_none() {
-            self.run("mkdir", &[], &[GROUP.to_owned()], None)?;
-            self.titles = Some(Vec::new());
-        }
-        for entry in entries {
-            let path = entry_path(app, entry.role);
-            // Les notes passent en argument : elles n'ont que la clé secrète, chiffrée, et la clé
-            // publique. Les mots de passe passent par l'entrée standard.
-            self.run(
-                "add",
-                &[
-                    "-p".to_owned(),
-                    format!("--username={}", entry.key_id),
-                    format!("--notes={}", entry.notes(app)),
-                ],
-                std::slice::from_ref(&path),
-                Some(&entry.password),
-            )?;
-            if let Some(titles) = &mut self.titles {
-                titles.push(title(app, entry.role));
-            }
-            let read = self
-                .read(app, entry.role)?
-                .with_context(|| format!("entrée « {path} » introuvable après son écriture"))?;
-            ensure!(
-                read == **entry,
-                "l'entrée « {path} » relue diffère de ce qui a été écrit : vérifie-la dans KeePassXC"
-            );
-            read.check()
-                .with_context(|| format!("entrée « {path} » relue"))?;
-        }
-        Ok(())
+        })
     }
 
     /// `keepassxc-cli <commande> -q [fichier clé, YubiKey] <options> <base> <arguments>`, avec le
@@ -413,90 +272,78 @@ impl KeePassXc {
     }
 }
 
-/// Ce que l'entrée d'une clé garde dans KeePassXC.
-#[derive(Clone, PartialEq, Eq)]
-pub struct KeyEntry {
-    pub role: KeyRole,
-    pub key_id: KeyId,
-    /// Le mot de passe qui ouvre la clé secrète.
-    pub password: String,
-    /// La clé secrète au format Tauri : le contenu du fichier `.key`.
-    pub secret: String,
-    /// La clé publique au format Tauri : le contenu du fichier `.key.pub`.
-    pub public: String,
-}
-
-/// Sans le mot de passe ni la clé secrète.
-impl fmt::Debug for KeyEntry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "KeyEntry({}, {})", self.role.label(), self.key_id)
-    }
-}
-
-impl KeyEntry {
-    /// Une clé et son mot de passe ; l'identifiant est celui de la clé publique.
-    pub fn new(role: KeyRole, password: String, secret: &str, public: &str) -> Result<Self> {
-        let key_id = PublicKey::from_tauri(public.trim())
-            .context("clé publique illisible (format Tauri attendu)")?
-            .key_id();
-        Ok(Self {
-            role,
-            key_id,
-            password,
-            secret: secret.trim().to_owned(),
-            public: public.trim().to_owned(),
-        })
+impl Store for KeePassXc {
+    fn manager(&self) -> Manager {
+        Manager::KeePassXc
     }
 
-    /// Vérifie que le mot de passe ouvre la clé secrète, et que c'est la paire de la clé publique.
-    pub fn check(&self) -> Result<()> {
-        let id = signing::secret_key_id(&self.secret, &self.password)
-            .map_err(|_| anyhow!("le mot de passe n'ouvre pas la clé secrète"))?;
-        ensure!(
-            id == self.key_id,
-            "la clé secrète {id} n'est pas celle de la clé publique {}",
-            self.key_id
-        );
+    fn describe(&self) -> String {
+        format!("KeePassXC ({})", self.settings.database.display())
+    }
+
+    fn database(&self) -> Option<&Path> {
+        Some(&self.settings.database)
+    }
+
+    fn titles(&self) -> Result<Option<Vec<String>>> {
+        let root = self.run("ls", &[], &[], None)?;
+        if !root
+            .lines()
+            .any(|line| line.trim_end() == format!("{GROUP}/"))
+        {
+            return Ok(None);
+        }
+        let titles = self.run("ls", &[], &[GROUP.to_owned()], None)?;
+        Ok(Some(titles.lines().map(str::to_owned).collect()))
+    }
+
+    fn create_group(&mut self) -> Result<()> {
+        self.run("mkdir", &[], &[GROUP.to_owned()], None)?;
         Ok(())
     }
 
-    /// Les notes de l'entrée : de quoi refaire les fichiers à la main, sans l'outil.
-    fn notes(&self, app: &AppSlug) -> String {
-        let (role, file, restore) = match self.role {
-            KeyRole::Main => (
-                "Clé principale",
-                format!("{app}.key"),
-                format!("drakbase restore {app}"),
-            ),
-            KeyRole::Backup => (
-                "Clé de secours",
-                format!("{app}.backup.key"),
-                format!("drakbase restore {app} --backup-key"),
-            ),
-        };
-        format!(
-            "{role} de l'app {app}, qui signe ses mises à jour pour DrakBase - Apps Market. Le mot de passe de cette entrée ouvre la clé secrète.\n\nClé secrète, contenu du fichier {file} :\n{}\n\nClé publique, contenu du fichier {file}.pub :\n{}\n\nPour la réinstaller sur un Mac : {restore}\n",
-            self.secret, self.public
-        )
+    fn read(&self, title: &str) -> Result<RawEntry> {
+        let text = self.run(
+            "show",
+            &[
+                "-s".to_owned(),
+                "-a".to_owned(),
+                "Password".to_owned(),
+                "-a".to_owned(),
+                "UserName".to_owned(),
+                "-a".to_owned(),
+                "Notes".to_owned(),
+            ],
+            &[format!("{GROUP}/{title}")],
+            None,
+        )?;
+        let (password, rest) = text.split_once('\n').unwrap_or((&text, ""));
+        let (username, notes) = rest.split_once('\n').unwrap_or((rest, ""));
+        Ok(RawEntry {
+            username: username.to_owned(),
+            password: password.to_owned(),
+            notes: notes.to_owned(),
+        })
     }
 
-    /// Relit une entrée : les clés sont les lignes des notes qui en sont, où qu'elles soient.
-    fn parse(role: KeyRole, username: &str, password: &str, notes: &str) -> Result<Self> {
-        let lines = || notes.lines().map(str::trim);
-        let public = lines()
-            .find(|line| PublicKey::from_tauri(line).is_ok())
-            .context("pas de clé publique dans les notes")?;
-        let secret = lines()
-            .find(|line| sign::is_secret_key(line))
-            .context("pas de clé secrète dans les notes")?;
-        let entry = Self::new(role, password.to_owned(), secret, public)?;
-        ensure!(
-            username.trim().eq_ignore_ascii_case(&entry.key_id.to_hex()),
-            "nom d'utilisateur « {} », alors que la clé publique des notes est {}",
-            username.trim(),
-            entry.key_id
-        );
-        Ok(entry)
+    fn add(&mut self, title: &str, entry: &RawEntry) -> Result<()> {
+        // Les notes passent en argument : elles n'ont que la clé secrète, chiffrée, et la clé
+        // publique. Le mot de passe passe par l'entrée standard.
+        self.run(
+            "add",
+            &[
+                "-p".to_owned(),
+                format!("--username={}", entry.username),
+                format!("--notes={}", entry.notes),
+            ],
+            &[format!("{GROUP}/{title}")],
+            Some(&entry.password),
+        )?;
+        Ok(())
+    }
+
+    fn remember(&self, config: &mut Config) {
+        config.keepassxc = Some(self.settings.clone());
     }
 }
 
@@ -504,9 +351,10 @@ impl KeyEntry {
 mod tests {
     use super::*;
 
-    use am_protocol::signing::generate_keypair;
-
+    use crate::home::Home;
     use crate::password::Lines;
+    use crate::vault::tests::store_contract;
+    use crate::vault::{Vault, VaultArgs};
 
     /// Mot de passe des bases d'essai.
     const PASSWORD: &str = "base-essai-appsmarket";
@@ -515,7 +363,7 @@ mod tests {
     /// l'essai s'arrête là.
     fn database(dir: &Path) -> Option<PathBuf> {
         let Ok(cli) = find_cli() else {
-            eprintln!("keepassxc-cli introuvable : essai sauté");
+            alert!("keepassxc-cli introuvable : essai sauté");
             return None;
         };
         let path = dir.join("essai.kdbx");
@@ -537,21 +385,8 @@ mod tests {
         Some(path)
     }
 
-    fn slug(text: &str) -> AppSlug {
-        text.parse().unwrap()
-    }
-
-    fn new_entry(role: KeyRole, password: &str) -> KeyEntry {
-        let pair = generate_keypair(password).unwrap();
-        KeyEntry::new(role, password.to_owned(), &pair.secret, &pair.public).unwrap()
-    }
-
-    fn open(home: &Home, database: &Path, password: &str) -> Result<KeePassXc> {
-        KeePassXc::open(
-            home,
-            &VaultArgs::database(database),
-            &mut Lines(format!("{password}\n").as_bytes()),
-        )
+    fn open(home: &Home, args: &VaultArgs, password: &str) -> Result<Vault> {
+        Vault::open(home, args, &mut Lines(format!("{password}\n").as_bytes()))
     }
 
     #[test]
@@ -561,67 +396,20 @@ mod tests {
             return;
         };
         let home = Home::at(&dir.path().join("outil"));
-        let app = slug("demo");
+        let args = VaultArgs::keepassxc(&database);
 
-        let error = format!("{:#}", open(&home, &database, "faux").err().unwrap());
+        let error = format!("{:#}", open(&home, &args, "faux").err().unwrap());
         assert!(error.contains("mot de passe faux"), "{error}");
         assert!(!home.config_file().exists());
 
-        let mut vault = open(&home, &database, PASSWORD).unwrap();
-        assert!(!vault.has_entry(&app, KeyRole::Main));
-        assert_eq!(vault.read(&app, KeyRole::Main).unwrap(), None);
-        let main = new_entry(KeyRole::Main, "premier-mot-de-passe");
-        let backup = new_entry(KeyRole::Backup, "second-mot-de-passe");
-        vault.save(&app, &[&main, &backup]).unwrap();
-
-        // Une autre ouverture, depuis la base retenue : les deux entrées s'y relisent.
-        let vault = KeePassXc::open(
-            &home,
-            &VaultArgs::default(),
-            &mut Lines(format!("{PASSWORD}\n").as_bytes()),
-        )
-        .unwrap();
-        assert_eq!(vault.database(), database);
-        assert_eq!(vault.read(&app, KeyRole::Main).unwrap(), Some(main.clone()));
-        assert_eq!(vault.read(&app, KeyRole::Backup).unwrap(), Some(backup));
-        assert!(!vault.has_entry(&slug("autre"), KeyRole::Main));
-
-        // Une entrée n'est jamais remplacée, et une clé qui ne s'ouvre pas n'est pas écrite.
-        let mut vault = vault;
-        let error = format!("{:#}", vault.save(&app, &[&main]).unwrap_err());
-        assert!(error.contains("existe déjà"), "{error}");
-        let mut wrong = new_entry(KeyRole::Main, "troisième-mot-de-passe");
-        wrong.password = "pas le bon".to_owned();
-        let error = format!("{:#}", vault.save(&slug("autre"), &[&wrong]).unwrap_err());
-        assert!(error.contains("n'ouvre pas"), "{error}");
-        assert!(!vault.has_entry(&slug("autre"), KeyRole::Main));
-    }
-
-    #[test]
-    fn notes_give_back_the_keys() {
-        let app = slug("demo");
-        let entry = new_entry(KeyRole::Backup, "mot-de-passe-de-secours");
-        let notes = entry.notes(&app);
-        assert!(notes.contains("demo.backup.key.pub"), "{notes}");
-        assert!(
-            notes.contains("drakbase restore demo --backup-key"),
-            "{notes}"
-        );
-        let parsed = KeyEntry::parse(
-            KeyRole::Backup,
-            &entry.key_id.to_hex().to_lowercase(),
-            &entry.password,
-            &format!("Ajouté à la main.\n{notes}"),
-        )
-        .unwrap();
-        assert_eq!(parsed, entry);
-        parsed.check().unwrap();
-        assert!(KeyEntry::parse(KeyRole::Backup, "0000000000000000", "x", &notes).is_err());
-        assert!(KeyEntry::parse(KeyRole::Backup, "x", "x", "rien").is_err());
-        assert_eq!(
-            format!("{entry:?}"),
-            format!("KeyEntry(clé de secours, {})", entry.key_id)
-        );
+        let vault = open(&home, &args, PASSWORD).unwrap();
+        assert!(home.config_file().exists());
+        // Les ouvertures suivantes partent de la base retenue.
+        store_contract(vault, || {
+            let vault = open(&home, &VaultArgs::default(), PASSWORD).unwrap();
+            assert_eq!(vault.database(), Some(database.as_path()));
+            vault
+        });
     }
 
     #[test]

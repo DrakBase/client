@@ -36,7 +36,7 @@ La dernière section, « Stacks Docker », décrit les apps de type `stack` (sta
 | `artifact_invalid` | 422 | contenu incohérent (identifiant, version, arch, type de fichier, SHA-256) |
 | `rate_limited` | 429 | trop de tentatives, par IP ou par email, ou compte verrouillé après 10 échecs de suite ; `Retry-After` donne l'attente en secondes |
 | `internal` | 500 | erreur du serveur, détaillée seulement dans ses journaux |
-| `unavailable` | 503 | serveur pas prêt, par exemple base indisponible |
+| `unavailable` | 503 | serveur pas prêt, par exemple base indisponible, ou service non réglé (TOTP sans clé maître, e-mails) |
 
 ## Sécurité des routes d'administration
 
@@ -46,7 +46,7 @@ La dernière section, « Stacks Docker », décrit les apps de type `stack` (sta
   - un `Origin` identique à celui du serveur, ou `Sec-Fetch-Site: same-origin` ;
   - `Content-Type: application/json`, sauf pour les corps bruts.
 
-  Seules exceptions au jeton CSRF : `POST /auth/login` et `POST /auth/setup`, faites sans session. Le contrôle d'origine et le JSON restent exigés.
+  Seules exceptions au jeton CSRF : `POST /auth/login`, `POST /auth/forgot` et `POST /auth/setup`, faites sans session. Le contrôle d'origine et le JSON restent exigés.
 - **Pas de CORS.**
 - **Étapes d'une session** :
   - `mfa_pending` : mot de passe validé, code attendu ;
@@ -56,10 +56,13 @@ La dernière section, « Stacks Docker », décrit les apps de type `stack` (sta
   Une session ouverte par le seul mot de passe (`mfa_enroll` ou `full`) suit l'obligation du moment, dans les deux sens et sans reconnexion : elle passe en `mfa_enroll` dès que le TOTP devient obligatoire pour son compte, et redevient `full` si l'obligation disparaît (réglage coupé, superadmin redevenu éditeur).
 
   Seules les routes `auth/*` et `me/totp/*` acceptent une session incomplète.
-- **Mode sudo** : 10 minutes après `POST /api/admin/auth/reauth`. Il est exigé partout où cette page indique **sudo**.
-  - Corps : `{password, code}`. `code` n'est demandé qu'aux comptes qui ont activé le TOTP.
-- **Codes TOTP** : six chiffres. Les espaces et les tirets sont ignorés partout où un code est lu : `/auth/mfa`, `/auth/reauth` et `/me/totp/confirm`.
-- **Codes de secours** : acceptés là où un code TOTP ouvre ou confirme une session (`/auth/mfa`, `/auth/reauth`), pas pour activer le TOTP. La casse, les tirets et les espaces sont ignorés.
+- **Mode sudo** : 10 minutes après une connexion, ou après `POST /api/admin/auth/reauth`. Il est exigé partout où cette page indique **sudo**.
+  - Une connexion l'ouvre quand elle vient de prouver ce que `reauth` demanderait : `POST /auth/mfa`, et `POST /auth/login` pour un compte sans TOTP. Leur réponse donne alors `sudo_until`.
+  - Un jeton et un code l'ouvrent aussi, sans mot de passe : `POST /api/v1/publish/session` (« Session ouverte par un jeton »).
+  - Un lien (`POST /auth/setup`) et l'activation du TOTP (`POST /me/totp/confirm`) ouvrent une session sans mode sudo.
+  - Corps de `reauth` : `{password, code}`. `code` n'est demandé qu'aux comptes qui ont activé le TOTP.
+- **Codes TOTP** : six chiffres. Les espaces et les tirets sont ignorés partout où un code est lu : `/auth/mfa`, `/auth/reauth`, `/me/totp/confirm` et `/api/v1/publish/session`.
+- **Codes de secours** : acceptés là où un code TOTP ouvre ou confirme une session (`/auth/mfa`, `/auth/reauth`, `/api/v1/publish/session`), pas pour activer le TOTP. La casse, les tirets et les espaces sont ignorés.
 
 ## Objets
 
@@ -89,16 +92,17 @@ Artifact    { id: "<ULID>", os, arch, bundle_type, filename, size, sha256, signe
 
 | Route | Corps | Réponse |
 |---|---|---|
-| `POST /api/admin/auth/login` | `{email, password}` | `{stage, csrf_token, user?}` et cookie |
-| `POST /api/admin/auth/mfa` | `{code}` (TOTP ou code de secours) | `{stage: "full", csrf_token, user}` et cookie ; `csrf_token` reste celui de la connexion |
+| `POST /api/admin/auth/login` | `{email, password}` | `{stage, csrf_token, user?, sudo_until?}` et cookie |
+| `POST /api/admin/auth/mfa` | `{code}` (TOTP ou code de secours) | `{stage: "full", csrf_token, user, sudo_until}` et cookie ; `csrf_token` reste celui de la connexion |
+| `POST /api/admin/auth/forgot` | `{email}` | 204, que l'email ait un compte ou non ; 503 `unavailable` si le serveur n'envoie pas d'e-mail |
 | `POST /api/admin/auth/setup` | `{token, password}` (lien d'invitation ou de réinitialisation) | `{stage, csrf_token, user?}` et cookie |
 | `GET /api/admin/auth/session` | — | `{stage, csrf_token, user?, sudo_until?}` ; 401 `unauthorized` sans session |
 | `POST /api/admin/auth/reauth` | `{password, code?}` | `{sudo_until}` |
 | `POST /api/admin/auth/logout` | — | 204 |
 
 - **Mot de passe** : 12 à 128 caractères. Le jeton de session change à la connexion, après la 2FA et au changement de mot de passe.
-- **Limites de connexion, 2FA, sudo, changement de mot de passe et activation du TOTP** : 20 tentatives par minute et par IP, 5 par minute et par email ; au-delà, 429 `rate_limited`.
-- **Verrouillage** : 15 minutes après 10 échecs de suite (mot de passe ou code, à la connexion, au sudo, au changement de mot de passe ou à l'activation du TOTP), réponse 429 `rate_limited`, avec `Retry-After`.
+- **Limites de connexion, 2FA, sudo, session ouverte par un jeton, changement de mot de passe, mot de passe oublié et activation du TOTP** : 20 tentatives par minute et par IP, 5 par minute et par email ; au-delà, 429 `rate_limited`.
+- **Verrouillage** : 15 minutes après 10 échecs de suite (mot de passe ou code, à la connexion, au sudo, avec un jeton, au changement de mot de passe ou à l'activation du TOTP), réponse 429 `rate_limited`, avec `Retry-After`.
   - Deux échecs sont « de suite » quand moins de 15 minutes les séparent. Un échec qui suit le précédent de 15 minutes ou plus recommence le compte à 1.
   - Un mot de passe accepté ne remet le compteur d'échecs à zéro que s'il ne reste pas de code à saisir. Sinon, c'est le code accepté qui le fait : des codes faux répétés d'une connexion à l'autre finissent par verrouiller le compte.
   - Un email inconnu suit les mêmes règles, pour ne pas trahir l'existence d'un compte : même compte des échecs, même oubli après 15 minutes, même verrouillage, même réponse.
@@ -110,7 +114,13 @@ Artifact    { id: "<ULID>", os, arch, bundle_type, filename, size, sha256, signe
 - **Durée des sessions** : 8 h sans activité, 7 jours au plus. Une session en `mfa_pending` dure 5 minutes et permet 5 essais.
 - **Code faux** : `POST /auth/mfa` répond 401 `invalid_code`. Au 5ᵉ échec, la session est supprimée, et la réponse est 401 `unauthorized` : il faut se reconnecter.
 - **Compte désactivé** : `POST /auth/login` répond 403 `forbidden`, une fois le bon mot de passe donné seulement ; un mot de passe faux donne 401 `invalid_credentials`, comme pour tout compte.
-- **Liens** : une invitation ou une réinitialisation a la forme `<AM_PUBLIC_URL>/admin/setup#token=<jeton>`, valable 72 h et une seule fois. Le jeton reste dans le fragment de l'adresse et ne part donc pas dans les journaux. Un lien invalide, expiré ou déjà utilisé donne 401 `unauthorized` ; le lien valide d'un compte désactivé, 403 `forbidden`.
+- **Mot de passe oublié** : `POST /auth/forgot` envoie un lien de réinitialisation à l'adresse du compte, valable une heure.
+  - La réponse est la même dans tous les cas, et n'attend pas l'envoi : ni elle ni son délai ne disent si l'email a un compte. Un envoi qui échoue n'est donc dit que dans les journaux du serveur.
+  - Aucun e-mail ne part vers un compte désactivé, ni vers un compte qui n'a jamais choisi de mot de passe : son adresse, saisie par un superadmin, n'a encore été confirmée par personne. Il lui faut une invitation.
+  - N'importe qui peut faire partir un e-mail vers un compte : il en reçoit trois au plus coup sur coup, puis un par heure. Au-delà, la réponse reste 204 et rien ne part.
+  - Le lien envoyé n'annule pas ceux qu'un superadmin a créés. Le premier utilisé annule tous les autres.
+  - La double authentification reste demandée après le nouveau mot de passe : la boîte aux lettres seule n'ouvre pas un compte qui a un TOTP.
+- **Liens** : une invitation ou une réinitialisation a la forme `<AM_PUBLIC_URL>/admin/setup#token=<jeton>`, valable 72 h (une heure si elle est envoyée par e-mail) et une seule fois. Le jeton reste dans le fragment de l'adresse et ne part donc pas dans les journaux. Un lien invalide, expiré ou déjà utilisé donne 401 `unauthorized` ; le lien valide d'un compte désactivé, 403 `forbidden`.
 
 ## Mon compte
 
@@ -229,7 +239,7 @@ Toutes ces routes sont réservées aux éditeurs de l'app et aux superadmins.
 
 | Domaine | Codes |
 |---|---|
-| connexion | `auth.login`, `auth.login_failed`, `auth.locked`, `auth.mfa`, `auth.mfa_failed`, `auth.reauth`, `auth.reauth_failed`, `auth.setup`, `auth.logout` |
+| connexion | `auth.login`, `auth.login_failed`, `auth.locked`, `auth.mfa`, `auth.mfa_failed`, `auth.reauth`, `auth.reauth_failed`, `auth.forgot`, `auth.setup`, `auth.logout` |
 | mon compte | `me.password`, `me.password_failed`, `me.recovery_codes`, `me.totp_enabled`, `me.totp_failed`, `me.totp_disabled` |
 | utilisateurs | `user.invite`, `user.reset_link`, `user.update`, `user.delete`, `user.reset_totp`, `user.create`, `user.set_password` |
 | apps et clés | `app.create`, `app.update`, `app.icon`, `app.screenshot`, `app.members`, `app.archive`, `app.unarchive`, `key.add`, `key.update` |
@@ -241,6 +251,7 @@ Toutes ces routes sont réservées aux éditeurs de l'app et aux superadmins.
 - `app.screenshot` : capture ajoutée, retirée, légendée ou déplacée ; `details` dit laquelle et quoi (`{op: "add"|"delete"|"caption"|"order", id?}`). La description passe par `app.update`.
 - `user.create` et `user.set_password` ne viennent que des commandes du serveur (`create-superadmin`, `set-password`), comme `user.reset_totp` quand `reset-totp` le lance. Leur auteur est alors `cli`.
 - `me.totp_failed` : code faux à `/me/totp/confirm` ; `details` : `{attempt}`, le rang du code faux pour ce secret (au cinquième, le secret est effacé).
+- `auth.forgot` : un lien est parti vers l'adresse de ce compte, à la demande de l'`ip` de la ligne, qui n'est pas forcément celle de son titulaire. Une demande sans effet (email inconnu, limite atteinte) n'écrit rien.
 - `auth.login_failed` : `details.reason` vaut `password`, `disabled`, `unknown_email` ou `unknown_emails_skipped`.
   - `unknown_email` : seul le premier échec d'une suite est journalisé, soit une ligne au plus par email et par quart d'heure, et cent lignes au plus par quart d'heure, tous emails inconnus confondus. Le journal ne grossit donc pas au rythme des tentatives ; les échecs d'un compte, que le verrouillage borne, sont tous journalisés.
   - `unknown_emails_skipped` : une fois ce plafond atteint, ou quand le serveur suit déjà 10 000 emails inconnus, les tentatives du quart d'heure sur des emails inconnus ne sont plus notées une à une, mais comptées. Le quart d'heure passé, une ligne les résume : `details.attempts` donne leur nombre, `details.since` le début du quart d'heure (RFC 3339), et son auteur est `emails inconnus`. Elle est écrite à la tentative suivante sur un email inconnu, ou dans la minute par le serveur.
@@ -258,7 +269,9 @@ Une interface qui rencontre un code inconnu l'affiche tel quel.
 
 | Route | Portée | Réponse |
 |---|---|---|
-| `GET /api/v1/publish/whoami` | toutes | `{user: {email, name, role}, token: {name, scopes, app?, expires_at}, max_artifact_bytes, public_url}` |
+| `GET /api/v1/publish/whoami` | toutes | `{user: {email, name, role, totp_enabled}, token: {name, scopes, app?, expires_at}, max_artifact_bytes, public_url}` |
+| `POST /api/v1/publish/session` `{code}` | toutes ; jeton sans app | `{stage: "full", csrf_token, user, sudo_until}` et cookie de session |
+| `GET /api/v1/publish/apps` | toutes | un tableau d'apps, chacune comme la rend la route suivante, par nom ; absente des serveurs 0.6.0 et plus anciens |
 | `GET /api/v1/publish/apps/{app}` | toutes | `{slug, name, kind, bundle_id?, description, screenshots: [Screenshot], keys: [Key], latest: {stable?, beta?}}` |
 | `PATCH /api/v1/publish/apps/{app}` `{description}` | `listing:write` | la même réponse que `GET` |
 | `POST /api/v1/publish/apps/{app}/screenshots` (corps `image/png`) | `listing:write` | 201 `Screenshot` ; 200 et la capture existante si l'image est déjà là |
@@ -273,6 +286,7 @@ Une interface qui rencontre un code inconnu l'affiche tel quel.
 | `POST /api/v1/publish/apps/{app}/releases/{version}/yank` `{reason?}` | `releases:publish` | `Release` |
 
 - `public_url` est `AM_PUBLIC_URL`, sans barre finale. C'est l'adresse que voient les machines : l'outil en tire l'hôte des noms d'images d'une stack et la commande d'installation, même quand il publie par une autre adresse (un tunnel, une adresse interne).
+- **Liste des apps** : celles que voit le propriétaire du jeton, sans les archivées, ou la seule app du jeton s'il est limité à elle. Un serveur 0.6.0 ou plus ancien répond 404 `not_found` : le client relit alors, une à une, les apps dont ce Mac a les clés.
 - `latest.stable` et `latest.beta` sont des chaînes : la dernière version publiée de chaque canal, absente s'il n'y en a pas.
 - **Fiche** : `description` est du texte brut, 4000 caractères au plus, les paragraphes séparés par une ligne vide. Les captures suivent les règles de « Captures d'écran » ; `Screenshot.url` y désigne l'image de l'administration, que le jeton ne lit pas : l'outil compare les captures par leur `sha256`.
 - **Création d'une version** : `channel`, `notes_md` et `trusted_key_ids` sont facultatifs ; `null` vaut absent. Sans eux, un nouveau brouillon est sur le canal `stable`, avec des notes vides et sans clés déclarées.
@@ -280,9 +294,24 @@ Une interface qui rencontre un code inconnu l'affiche tel quel.
   - Un champ absent garde la valeur du brouillon : relancer une publication sans redonner les notes ne les efface pas.
   - Un champ présent la remplace, même vide : `notes_md: ""` efface les notes, et `trusted_key_ids: []` les clés déclarées.
 
+## Session ouverte par un jeton
+
+`POST /api/v1/publish/session` ouvre une session d'administration complète, en mode sudo, avec un jeton et un code TOTP ou de secours. L'app de bureau s'en sert pour confirmer l'ajout d'une app sans redemander l'adresse ni le mot de passe : le jeton de ce Mac dit déjà de quel compte il s'agit.
+
+- **Le jeton seul n'ouvre rien** : il faut le code, donc le téléphone de l'utilisateur. Volé sans lui, un jeton ne permet toujours ni de créer une app, ni de déclarer une clé.
+- **Refus** :
+  - 403 `forbidden` : jeton limité à une app, puisqu'une session a tous les droits du compte ;
+  - 409 `conflict` : compte sans TOTP, dont le jeton serait la seule preuve ;
+  - 401 `invalid_code` : code faux, ou déjà utilisé. L'échec compte pour le verrouillage du compte ;
+  - 429 `rate_limited` : limites et verrouillage de la connexion.
+- **Cookie** : celui d'une session déjà ouverte, envoyé avec la demande, est remplacé, et cette session supprimée.
+- **Journal** : `auth.mfa` ou `auth.mfa_failed`, au nom du jeton, avec l'adresse IP.
+- **Le savoir d'avance** : `whoami` donne `user.totp_enabled`. Un serveur qui n'a pas cette route n'envoie pas ce champ : le client demande alors le mot de passe et le code.
+- **Dans l'administration**, rien ne change : `/auth/reauth` demande toujours le mot de passe et le code.
+
 ## Ajout d'une app par l'outil
 
-`drakbase init` ne crée ni app ni clé avec son jeton, et l'API de publication ne le permet pas : un jeton volé permettrait sinon de créer une app avec sa propre clé, et de distribuer du code depuis le serveur. L'outil ouvre donc l'administration sur une page pré-remplie, puis attend.
+`drakbase init` ne crée ni app ni clé avec son seul jeton, et l'API de publication ne le permet pas : un jeton volé permettrait sinon de créer une app avec sa propre clé, et de distribuer du code depuis le serveur. L'outil ouvre donc l'administration sur une page pré-remplie, puis attend.
 
 - **Adresse** : `<AM_PUBLIC_URL>/admin/add-app#slug=…&name=…&kind=swift|tauri|stack|cli&bundle_id=…&public_key=…&editor=…`.
   - Le fragment est encodé comme une chaîne de requête, et la page le lit avec `URLSearchParams`. `name`, `bundle_id` et `editor` peuvent manquer.

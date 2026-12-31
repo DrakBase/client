@@ -2,7 +2,7 @@
 // Manifeste d'installation du paquet DrakBase par l'adresse du dépôt public des clients, par HTTPS
 // (scripts/publish-client.sh le publie dans DrakBase/client) :
 //
-//   .package(url: "https://github.com/DrakBase/client.git", from: "0.6.0")
+//   .package(url: "https://github.com/DrakBase/client.git", from: "0.7.0")
 //   .product(name: "DrakBase", package: "client")
 //   import DrakBase
 //

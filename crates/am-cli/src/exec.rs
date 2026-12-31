@@ -5,13 +5,15 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+use am_protocol::signature::KeyId;
 use am_protocol::signing;
 use anyhow::{Context, Result, bail};
 
 use crate::credentials::Secrets;
-use crate::home::{AppSlug, HomeArgs, KeyRole};
+use crate::home::{AppSlug, Home, HomeArgs, KeyRole};
 use crate::password::{PasswordSource, Terminal};
 use crate::project;
 use crate::sign::{KEY_VAR, PASSWORD_VAR};
@@ -30,9 +32,30 @@ pub struct Args {
     command: Vec<OsString>,
 }
 
-pub fn run(args: Args) -> Result<ExitCode> {
-    let home = args.home.resolve()?;
-    let app = &args.app;
+/// La clé principale d'une app, et le mot de passe qui l'ouvre.
+pub struct SigningKey {
+    pub file: PathBuf,
+    pub password: String,
+    pub id: KeyId,
+}
+
+impl SigningKey {
+    /// Donne la clé à une commande, par les variables que lit Tauri.
+    pub fn give_to(&self, command: &mut Command) {
+        command
+            .env(KEY_VAR, &self.file)
+            .env(PASSWORD_VAR, &self.password);
+    }
+}
+
+/// La clé principale de l'app, avec son mot de passe : celui du trousseau, sinon celui que donne
+/// `source`. Il est vérifié ici : sinon, `tauri build` ne le dirait qu'à la fin de la construction.
+pub fn signing_key(
+    home: &Home,
+    secrets: &Secrets,
+    app: &AppSlug,
+    source: &mut dyn PasswordSource,
+) -> Result<SigningKey> {
     let main = home.key_files(app, KeyRole::Main);
     let public = fs::read_to_string(&main.public).with_context(|| {
         format!(
@@ -43,30 +66,24 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let key_id = project::key_id(&public)?;
     let secret = fs::read_to_string(&main.secret).with_context(|| {
         format!(
-            "clé secrète principale {} introuvable : « drakbase restore {app} » la réinstalle depuis KeePassXC",
+            "clé secrète principale {} introuvable : « drakbase restore {app} » la réinstalle depuis ta sauvegarde",
             main.secret.display()
         )
     })?;
-    let secrets = Secrets::select(&home)?;
     let (password, stored) = match secrets.key_password(key_id)? {
         Some(password) => (password, true),
         None => (
-            Terminal {
-                secret: "le mot de passe",
-                otherwise: "« drakbase backup <app> » le range dans le trousseau",
-            }
-            .read(&format!(
+            source.read(&format!(
                 "Mot de passe de la clé {} : ",
                 main.secret.display()
             ))?,
             false,
         ),
     };
-    // Vérifié ici : sinon, tauri build ne le dirait qu'à la fin de la construction.
     if signing::secret_key_id(secret.trim(), &password).ok() != Some(key_id) {
         if stored {
             bail!(
-                "le mot de passe que garde {} n'ouvre pas la clé {} : « drakbase restore {app} » réinstalle la clé et son mot de passe depuis KeePassXC",
+                "le mot de passe que garde {} n'ouvre pas la clé {} : « drakbase restore {app} » réinstalle la clé et son mot de passe depuis ta sauvegarde",
                 secrets.key_passwords_place(),
                 main.secret.display()
             );
@@ -76,18 +93,35 @@ pub fn run(args: Args) -> Result<ExitCode> {
             main.secret.display()
         );
     }
+    Ok(SigningKey {
+        file: main.secret,
+        password,
+        id: key_id,
+    })
+}
+
+pub fn run(args: Args) -> Result<ExitCode> {
+    let home = args.home.resolve()?;
+    let app = &args.app;
+    let secrets = Secrets::select(&home)?;
+    let mut terminal = Terminal {
+        secret: "le mot de passe",
+        otherwise: "« drakbase backup <app> » le range dans le trousseau",
+    };
+    let key = signing_key(&home, &secrets, app, &mut terminal)?;
 
     let (program, arguments) = args
         .command
         .split_first()
         .context("aucune commande à lancer")?;
-    eprintln!(
-        "drakbase exec : clé principale {key_id} de l'app {app} dans {KEY_VAR}, et son mot de passe dans {PASSWORD_VAR}"
+    alert!(
+        "drakbase exec : clé principale {} de l'app {app} dans {KEY_VAR}, et son mot de passe dans {PASSWORD_VAR}",
+        key.id
     );
-    let status = Command::new(program)
-        .args(arguments)
-        .env(KEY_VAR, &main.secret)
-        .env(PASSWORD_VAR, &password)
+    let mut command = Command::new(program);
+    command.args(arguments);
+    key.give_to(&mut command);
+    let status = command
         .status()
         .with_context(|| format!("lancement de {}", program.to_string_lossy()))?;
     Ok(match status.code() {

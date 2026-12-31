@@ -47,6 +47,32 @@ impl PasswordSource for Terminal {
     }
 }
 
+/// Des mots de passe déjà saisis, dans l'app de bureau par exemple : chacun ne sert qu'une fois.
+pub struct Known(Vec<String>);
+
+impl Known {
+    pub fn new(passwords: impl IntoIterator<Item = String>) -> Self {
+        let mut passwords: Vec<String> = passwords.into_iter().collect();
+        passwords.reverse();
+        Self(passwords)
+    }
+}
+
+impl PasswordSource for Known {
+    fn read(&mut self, prompt: &str) -> Result<String> {
+        self.0.pop().with_context(|| {
+            format!(
+                "mot de passe attendu : {}",
+                prompt.trim_end_matches([' ', ':', '\u{a0}'])
+            )
+        })
+    }
+
+    fn interactive(&self) -> bool {
+        false
+    }
+}
+
 /// Une ligne tapée au terminal, avec écho. Sans terminal, l'erreur dit quoi faire : « pas de
 /// terminal pour demander `what` : `otherwise` ».
 pub fn ask_line(prompt: &str, what: &str, otherwise: &str) -> Result<String> {

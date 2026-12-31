@@ -86,16 +86,16 @@ pub fn run(args: Args) -> Result<ExitCode> {
         &secrets,
     )?;
 
-    println!("Signature écrite : {}", signed.sig_path.display());
-    println!("  fichier : {}", signed.file_name);
+    say!("Signature écrite : {}", signed.sig_path.display());
+    say!("  fichier : {}", signed.file_name);
     let typed = args.version.trim();
     if typed == version.to_string() {
-        println!("  version : {version}");
+        say!("  version : {version}");
     } else {
-        println!("  version : {version} (forme canonique de « {typed} »)");
+        say!("  version : {version} (forme canonique de « {typed} »)");
     }
-    println!("  clé     : {}", describe_key(&signed, &args.app));
-    println!("  lue dans : {}", signed.origin);
+    say!("  clé     : {}", describe_key(&signed, &args.app));
+    say!("  lue dans : {}", signed.origin);
     warn_if_foreign(&signed, &args.app, home);
     Ok(ExitCode::SUCCESS)
 }
@@ -178,7 +178,7 @@ fn sign_opened(
     ) {
         Err(SigningError::SecretKey) => match from {
             PasswordOrigin::Stored(store) => bail!(
-                "le mot de passe que garde {store} n'ouvre pas la clé {} : « drakbase restore {app} » réinstalle la clé et son mot de passe depuis KeePassXC",
+                "le mot de passe que garde {store} n'ouvre pas la clé {} : « drakbase restore {app} » réinstalle la clé et son mot de passe depuis ta sauvegarde",
                 key.origin
             ),
             PasswordOrigin::Given => bail!(
@@ -211,7 +211,7 @@ pub(crate) fn describe_key(signed: &Signed, app: &AppSlug) -> String {
 /// Avertit si la clé employée n'est aucune de celles de l'app rangées dans le dossier des clés.
 pub(crate) fn warn_if_foreign(signed: &Signed, app: &AppSlug, home: &Home) {
     if let AppKey::Foreign = signed.role {
-        eprintln!(
+        alert!(
             "attention : la clé {} n'est ni la clé principale ni la clé de secours de l'app {app} rangées dans {}. Le serveur refusera ce fichier si cette clé n'est pas déclarée pour cette app.",
             signed.key_id,
             home.keys_dir().display()

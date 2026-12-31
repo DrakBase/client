@@ -41,7 +41,7 @@ pub fn login(args: LoginArgs) -> Result<ExitCode> {
     let server = match (&args.server, &current) {
         (Some(server), _) => parse_server(server)?,
         (None, Some(current)) => {
-            println!(
+            say!(
                 "Serveur : {} (celui de la connexion actuelle)",
                 current.server
             );
@@ -89,13 +89,13 @@ pub fn login(args: LoginArgs) -> Result<ExitCode> {
 
     let user = &connection.whoami.user;
     let token = &connection.whoami.token;
-    println!("Connecté à {server}");
+    say!("Connecté à {server}");
     let name = if user.name.is_empty() {
         user.email.clone()
     } else {
         format!("{} ({})", user.name, user.email)
     };
-    println!("  compte : {name}, {}", role_name(&user.role));
+    say!("  compte : {name}, {}", role_name(&user.role));
     let scopes = if token.scopes.is_empty() {
         "aucune portée".to_owned()
     } else {
@@ -105,23 +105,23 @@ pub fn login(args: LoginArgs) -> Result<ExitCode> {
         Some(app) => format!("pour l'app {app}"),
         None => "pour toutes tes apps".to_owned(),
     };
-    println!(
+    say!(
         "  jeton  : « {} », {scopes}, {apps}, valable jusqu'au {}",
         token.name,
         connection::day(&token.expires_at)
     );
-    println!("Adresse et jeton rangés dans {}.", secrets.login_place());
+    say!("Adresse et jeton rangés dans {}.", secrets.login_place());
     if !token.has_scope(WRITE_SCOPE) {
-        eprintln!(
+        alert!(
             "attention : sans la portée releases:write, ce jeton ne permet pas d'envoyer une version"
         );
     } else if !token.has_scope(PUBLISH_SCOPE) {
-        println!(
+        say!(
             "Sans la portée releases:publish, publish et release laisseront les versions en brouillon, à publier depuis l'administration."
         );
     }
     if let Some(warning) = connection::expiry_warning(token) {
-        eprintln!("attention : {warning}");
+        alert!("attention : {warning}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -131,15 +131,15 @@ pub fn logout(args: LogoutArgs) -> Result<ExitCode> {
     let secrets = Secrets::select(&home)?;
     match secrets.forget_login()? {
         Some(server) => {
-            println!(
+            say!(
                 "Déconnecté de {server} : adresse et jeton retirés {}.",
                 secrets.login_place_after_de()
             );
-            println!(
+            say!(
                 "Le jeton reste valable sur le serveur : révoque-le dans l'administration (Mon compte, Jetons) s'il ne doit plus servir."
             );
         }
-        None => println!(
+        None => say!(
             "Aucune connexion enregistrée dans {}.",
             secrets.login_place()
         ),

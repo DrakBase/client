@@ -153,24 +153,24 @@ pub(crate) fn read_notes(path: &Path) -> Result<String> {
 }
 
 /// Ce qu'il faut envoyer.
-pub(crate) struct Request<'a> {
-    pub(crate) app: &'a AppSlug,
-    pub(crate) version: &'a Version,
+pub struct Request<'a> {
+    pub app: &'a AppSlug,
+    pub version: &'a Version,
     /// La version telle que tapée, pour montrer sa forme canonique.
-    pub(crate) typed_version: Option<&'a str>,
-    pub(crate) channel: Channel,
-    pub(crate) notes: Option<&'a str>,
+    pub typed_version: Option<&'a str>,
+    pub channel: Channel,
+    pub notes: Option<&'a str>,
     /// `--tauri-config` : d'où lire la clé qu'embarque une version d'une app Tauri.
-    pub(crate) tauri_config: Option<&'a Path>,
+    pub tauri_config: Option<&'a Path>,
     /// `--drakbase-json` : d'où lire les clés qu'embarque une version d'une app `cli`.
-    pub(crate) drakbase_json: Option<&'a Path>,
-    pub(crate) publish: bool,
-    pub(crate) force: bool,
+    pub drakbase_json: Option<&'a Path>,
+    pub publish: bool,
+    pub force: bool,
     /// Retire du brouillon les artefacts qui ne font pas partie de la commande.
-    pub(crate) prune: bool,
+    pub prune: bool,
     /// Ce qu'il faut faire pour publier le brouillon, à la place de « la même commande avec
     /// --publish ».
-    pub(crate) draft_hint: Option<&'a str>,
+    pub draft_hint: Option<&'a str>,
 }
 
 /// Où lire les clés qu'embarque une version.
@@ -185,7 +185,7 @@ enum KeySource {
 }
 
 /// Connexion au serveur, une fois le jeton, l'app et la version contrôlés.
-pub(crate) struct Session {
+pub struct Session {
     connection: Connection,
     app: AppInfo,
 }
@@ -199,7 +199,7 @@ struct ServerKey {
 impl Session {
     /// Ouvre la connexion enregistrée par `login`, puis contrôle le jeton, l'app et la version,
     /// avant tout envoi.
-    pub(crate) fn open(secrets: &Secrets, request: &Request<'_>) -> Result<Self> {
+    pub fn open(secrets: &Secrets, request: &Request<'_>) -> Result<Self> {
         let connection = Connection::open(secrets).map_err(ConnectError::into_error)?;
         check_token(&connection, request)?;
         let app = connection.app(request.app)?;
@@ -210,15 +210,15 @@ impl Session {
     }
 
     fn print_summary(&self, request: &Request<'_>) {
-        println!("Serveur : {}", self.connection.describe());
-        println!(
+        say!("Serveur : {}", self.connection.describe());
+        say!(
             "App     : {} ({}), canal {}",
             self.app.slug,
             self.app.name,
             channel_name(request.channel)
         );
         if let Some(warning) = connection::expiry_warning(&self.connection.whoami.token) {
-            eprintln!("attention : {warning}");
+            alert!("attention : {warning}");
         }
     }
 
@@ -234,8 +234,8 @@ impl Session {
         let name = channel_name(request.channel);
         let latest = self.app.latest.of(request.channel);
         match latest {
-            Some(latest) => println!("Version : {shown}, dernière version {name} : {latest}"),
-            None => println!("Version : {shown}, aucune version {name} publiée jusqu'ici"),
+            Some(latest) => say!("Version : {shown}, dernière version {name} : {latest}"),
+            None => say!("Version : {shown}, aucune version {name} publiée jusqu'ici"),
         }
         // Publiée sur l'autre canal, la version existe déjà : le serveur la refuserait.
         match request.channel {
@@ -254,7 +254,7 @@ impl Session {
                 request.force,
                 "la version {version} n'est pas plus haute que la dernière version {name} publiée, {latest} : les apps déjà à jour ne la recevraient pas. Choisis une version plus haute, ou relance avec --force si c'est voulu."
             );
-            eprintln!(
+            alert!(
                 "attention : --force, la version {version} n'est pas plus haute que la dernière version {name}, {latest}"
             );
         }
@@ -262,7 +262,7 @@ impl Session {
             && let Some(stable) = self.app.latest.of(Channel::Stable)
             && version <= stable
         {
-            eprintln!(
+            alert!(
                 "attention : la version stable {stable} est plus haute ; les testeurs de la bêta la garderont, sans recevoir {version}"
             );
         }
@@ -315,7 +315,7 @@ impl Session {
 
     /// Contrôle les artefacts, crée ou reprend le brouillon, envoie ce qui manque, puis publie si
     /// demandé.
-    pub(crate) fn deliver(&self, request: &Request<'_>, artifacts: &[LocalArtifact]) -> Result<()> {
+    pub fn deliver(&self, request: &Request<'_>, artifacts: &[LocalArtifact]) -> Result<()> {
         self.deliver_with(request, artifacts, |_| Ok(()))
     }
 
@@ -338,7 +338,7 @@ impl Session {
             KeySource::Artifacts => {
                 let embedded = embedded_keys(artifacts)?;
                 if let Some(embedded) = &embedded {
-                    println!(
+                    say!(
                         "Clés embarquées par cette version : {}",
                         embedded
                             .iter()
@@ -354,7 +354,7 @@ impl Session {
             && let Some(signing) = checked.iter().find_map(|check| check.key)
             && !embedded.contains(&signing)
         {
-            eprintln!(
+            alert!(
                 "attention : cette version n'embarque pas la clé {signing} qui la signe. Ses utilisateurs ne pourront vérifier une mise à jour suivante que si elle est signée par l'une des clés embarquées."
             );
         }
@@ -383,12 +383,12 @@ impl Session {
                     error
                 }
             })?;
-        println!();
+        say!();
         // Le serveur ne rend ici qu'un brouillon : une version publiée ou retirée donne 409.
         if created {
-            println!("Brouillon {version} créé sur le serveur.");
+            say!("Brouillon {version} créé sur le serveur.");
         } else {
-            println!("Brouillon {version} repris : il était déjà sur le serveur.");
+            say!("Brouillon {version} repris : il était déjà sur le serveur.");
         }
         before_artifacts(&self.connection.api)
             .and_then(|()| self.fill(request, artifacts, &checked, &release))
@@ -435,7 +435,7 @@ impl Session {
                 self.app.slug,
                 cli_project::FILE
             );
-            eprintln!(
+            alert!(
                 "attention : pas de {} dans le dossier courant, et pas de --drakbase-json. Avant de publier ce brouillon, coche dans l'administration les clés qu'il embarque.",
                 cli_project::FILE
             );
@@ -451,7 +451,7 @@ impl Session {
             );
         }
         let keys = manifest.key_ids();
-        println!(
+        say!(
             "Clés embarquées par cette version : {} (d'après {})",
             keys.iter()
                 .map(|key| key.to_hex())
@@ -476,14 +476,14 @@ impl Session {
                 "{} est une app Tauri, et le dossier courant n'a ni src-tauri/tauri.conf.json ni tauri.conf.json : l'outil ne sait pas quelle clé publique la version embarque. Publiée sans elle, la version bloquerait ses utilisateurs au prochain changement de clé. Lance la commande depuis le dossier du projet, ou donne sa configuration avec --tauri-config.",
                 self.app.slug
             );
-            eprintln!(
+            alert!(
                 "attention : ni src-tauri/tauri.conf.json ni tauri.conf.json dans le dossier courant, et pas de --tauri-config. Avant de publier ce brouillon, coche dans l'administration la clé qu'il embarque."
             );
             return Ok(None);
         };
         let oses: Vec<Os> = artifacts.iter().map(|artifact| artifact.slot.os).collect();
         let (key, origin) = tauri::embedded_key(&config, &oses)?;
-        println!(
+        say!(
             "Clé embarquée par cette version : {key} (d'après {})",
             origin.display()
         );
@@ -493,7 +493,7 @@ impl Session {
             .iter()
             .any(|known| known.key_id.eq_ignore_ascii_case(&key.to_hex()))
         {
-            eprintln!(
+            alert!(
                 "attention : la clé embarquée {key} n'est pas déclarée sur le serveur pour l'app {} : ses utilisateurs n'accepteront que des mises à jour signées par elle. Déclare-la dans l'administration avant de signer avec.",
                 self.app.slug
             );
@@ -532,8 +532,8 @@ impl Session {
         artifacts: &[LocalArtifact],
     ) -> Result<Vec<Checked>> {
         let keys = self.keys()?;
-        println!();
-        println!("Artefacts :");
+        say!();
+        say!("Artefacts :");
         let mut checked: Vec<Checked> = Vec::new();
         let mut first_key: Option<(KeyId, &Path)> = None;
         for artifact in artifacts {
@@ -552,7 +552,7 @@ impl Session {
                     None => first_key = Some((key, &artifact.path)),
                 }
             }
-            println!("✓ {}", describe_artifact(artifact, &check, &keys));
+            say!("✓ {}", describe_artifact(artifact, &check, &keys));
             checked.push(check);
         }
         Ok(checked)
@@ -578,7 +578,7 @@ impl Session {
             if existing
                 .is_some_and(|existing| same_artifact(existing, artifact.size, check, version))
             {
-                println!("· {slot} : déjà sur le serveur, identique, pas renvoyé");
+                say!("· {slot} : déjà sur le serveur, identique, pas renvoyé");
                 continue;
             }
             let upload = Upload {
@@ -603,7 +603,7 @@ impl Session {
                     && uploaded.sha256.eq_ignore_ascii_case(&check.sha256),
                 "envoi de {slot} : le serveur a enregistré un autre fichier (taille ou SHA-256 différents) ; relance la commande"
             );
-            println!(
+            say!(
                 "✓ {slot} : envoyé ({}){}",
                 am_protocol::human_size(artifact.size),
                 if existing.is_some() {
@@ -637,10 +637,10 @@ impl Session {
                     .api
                     .delete_artifact(request.app, &existing.id)
                     .map_err(|error| failure(error, format!("retrait de {slot} du brouillon")))?;
-                println!("✓ {slot} : retiré du brouillon");
+                say!("✓ {slot} : retiré du brouillon");
             }
         } else if !others.is_empty() {
-            println!(
+            say!(
                 "  Le brouillon contient aussi, envoyés avant : {}. Relance avec --prune pour les en retirer.",
                 others
                     .iter()
@@ -650,11 +650,11 @@ impl Session {
             );
         }
 
-        println!();
+        say!();
         if !request.publish {
             match request.draft_hint {
-                Some(hint) => println!("Brouillon {version} prêt. Pour le publier : {hint}"),
-                None => println!(
+                Some(hint) => say!("Brouillon {version} prêt. Pour le publier : {hint}"),
+                None => say!(
                     "Brouillon {version} prêt. Pour le publier : la même commande avec --publish (rien ne sera renvoyé), ou l'administration."
                 ),
             }
@@ -680,14 +680,17 @@ impl Session {
             .api
             .publish(request.app, version)
             .map_err(|error| failure(error, format!("publication de la version {version}")))?;
-        println!(
+        say!(
             "✓ Version {version} publiée sur le canal {}.",
             channel_name(published.channel)
         );
         for artifact in &published.artifacts {
-            println!(
+            say!(
                 "  {}/{}/{} : {}",
-                artifact.os, artifact.arch, artifact.bundle_type, artifact.url
+                artifact.os,
+                artifact.arch,
+                artifact.bundle_type,
+                artifact.url
             );
         }
         Ok(())

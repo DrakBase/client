@@ -381,7 +381,7 @@ fn recompress_all(jobs: &BTreeMap<Digest, Job>, work: &Path) -> Result<BTreeMap<
                     };
                     let result = recompress(job, work);
                     if let Ok(blob) = &result {
-                        println!(
+                        say!(
                             "  couche {} : {} → {} en zstd -{ZSTD_LEVEL}",
                             short(digest),
                             am_protocol::human_size(
@@ -569,7 +569,7 @@ pub fn upload(
                 am_protocol::human_size(sent.1)
             )
         };
-        println!(
+        say!(
             "✓ image {} : {} ({}), {what}",
             image.name,
             image.index.digest,

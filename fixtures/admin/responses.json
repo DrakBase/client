@@ -1540,9 +1540,35 @@
       "status": 400
     },
     {
+      "body": null,
+      "content_type": null,
+      "error": null,
+      "method": "POST",
+      "route": "/api/admin/auth/forgot",
+      "status": 204
+    },
+    {
+      "body": {
+        "error": "string",
+        "message": "string"
+      },
+      "content_type": "application/json",
+      "error": "unavailable",
+      "method": "POST",
+      "route": "/api/admin/auth/forgot",
+      "server_only": true,
+      "status": 503
+    },
+    {
       "body": {
         "csrf_token": "string",
         "stage": "string",
+        "sudo_until": {
+          "|": [
+            "null",
+            "string"
+          ]
+        },
         "user": {
           "|": [
             "null",
@@ -1596,6 +1622,7 @@
       "body": {
         "csrf_token": "string",
         "stage": "string",
+        "sudo_until": "string",
         "user": {
           "email": "string",
           "id": "number",
@@ -1719,6 +1746,7 @@
       "body": {
         "csrf_token": "string",
         "stage": "string",
+        "sudo_until": "null",
         "user": {
           "email": "string",
           "id": "number",

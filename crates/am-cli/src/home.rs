@@ -3,7 +3,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::DirBuilder;
+use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -72,6 +72,30 @@ pub struct HomeArgs {
     dir: Option<PathBuf>,
 }
 
+impl Home {
+    /// Celui de `APPSMARKET_HOME`, sinon `~/.appsmarket`.
+    pub fn locate() -> Result<Self> {
+        choose(None, env::var_os(HOME_VAR), env::home_dir()).map(Self)
+    }
+
+    /// Les apps dont ce Mac garde la clé publique principale, par ordre alphabétique.
+    pub fn apps_with_keys(&self) -> Vec<AppSlug> {
+        let Ok(entries) = fs::read_dir(self.keys_dir()) else {
+            return Vec::new();
+        };
+        let mut apps: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let slug = name.strip_suffix(".key.pub")?;
+                (!slug.ends_with(".backup")).then(|| slug.to_owned())
+            })
+            .collect();
+        apps.sort();
+        apps.iter().filter_map(|slug| slug.parse().ok()).collect()
+    }
+}
+
 impl HomeArgs {
     /// L'option `--home`, sinon `APPSMARKET_HOME`, sinon `~/.appsmarket`.
     pub fn resolve(&self) -> Result<Home> {
@@ -83,7 +107,6 @@ impl HomeArgs {
 pub struct Home(PathBuf);
 
 impl Home {
-    #[cfg(test)]
     pub fn at(dir: &std::path::Path) -> Self {
         Self(dir.to_owned())
     }
@@ -188,6 +211,30 @@ mod tests {
             backup.public,
             PathBuf::from("/h/keys/translate.backup.key.pub")
         );
+    }
+
+    #[test]
+    fn apps_with_keys_are_those_of_the_main_public_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        assert!(home.apps_with_keys().is_empty());
+        let keys = home.create_keys_dir().unwrap();
+        for name in [
+            "translate.key",
+            "translate.key.pub",
+            "translate.backup.key.pub",
+            "kiosque.key.pub",
+            "seule.key",
+            "Pas Un Slug.key.pub",
+        ] {
+            fs::write(keys.join(name), "").unwrap();
+        }
+        let found: Vec<String> = home
+            .apps_with_keys()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(found, ["kiosque", "translate"]);
     }
 
     #[test]

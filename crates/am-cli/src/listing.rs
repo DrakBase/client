@@ -111,7 +111,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let secrets = Secrets::select(&home)?;
     let session = Session::open(&secrets, &args.app)?;
     if description.is_none() && wanted.is_none() {
-        println!();
+        say!();
         session.show(&session.app);
         return Ok(ExitCode::SUCCESS);
     }
@@ -122,23 +122,23 @@ pub fn run(args: Args) -> Result<ExitCode> {
     if !allowed && !args.dry_run {
         bail!("{}", missing_scope(token));
     }
-    println!();
+    say!();
     if plan.is_empty() {
-        println!("La fiche est déjà à jour : rien à modifier.");
+        say!("La fiche est déjà à jour : rien à modifier.");
         return Ok(ExitCode::SUCCESS);
     }
     if args.dry_run {
-        println!("Changements prévus (--dry-run : rien n'est modifié) :");
+        say!("Changements prévus (--dry-run : rien n'est modifié) :");
         plan.describe();
         if !allowed {
-            eprintln!("attention : {}", missing_scope(token));
+            alert!("attention : {}", missing_scope(token));
         }
         return Ok(ExitCode::SUCCESS);
     }
     session.apply(&plan)?;
     let updated = session.connection.app(&session.slug)?;
-    println!();
-    println!("✓ Fiche de {} à jour.", session.slug);
+    say!();
+    say!("✓ Fiche de {} à jour.", session.slug);
     session.show(&updated);
     Ok(ExitCode::SUCCESS)
 }
@@ -334,13 +334,13 @@ impl<'a> Plan<'a> {
     /// Les changements prévus, un par ligne.
     fn describe(&self) {
         if let Some(description) = self.description {
-            println!("  ~ description : {}", describe_text(description));
+            say!("  ~ description : {}", describe_text(description));
         }
         for remote in &self.remove {
-            println!("  - retirer la capture {}", RemoteLabel(remote));
+            say!("  - retirer la capture {}", RemoteLabel(remote));
         }
         for local in &self.upload {
-            println!(
+            say!(
                 "  + envoyer {} ({} × {}, {})",
                 local.name(),
                 local.width,
@@ -349,7 +349,7 @@ impl<'a> Plan<'a> {
             );
         }
         for (local, before) in &self.captions {
-            println!(
+            say!(
                 "  ~ légende de {} : {} → {}",
                 local.name(),
                 quoted(before),
@@ -360,7 +360,7 @@ impl<'a> Plan<'a> {
             && let Some(wanted) = self.wanted
         {
             let names: Vec<String> = wanted.iter().map(LocalScreenshot::name).collect();
-            println!("  ↕ ordre : {}", names.join(", "));
+            say!("  ↕ ordre : {}", names.join(", "));
         }
     }
 }
@@ -416,10 +416,10 @@ impl Session {
         let connection = Connection::open(secrets).map_err(ConnectError::into_error)?;
         connection.require_app(slug)?;
         let app = connection.app(slug)?;
-        println!("Serveur : {}", connection.describe());
-        println!("App     : {} ({})", app.slug, app.name);
+        say!("Serveur : {}", connection.describe());
+        say!("App     : {} ({})", app.slug, app.name);
         if let Some(warning) = connection::expiry_warning(&connection.whoami.token) {
-            eprintln!("attention : {warning}");
+            alert!("attention : {warning}");
         }
         Ok(Self {
             connection,
@@ -431,26 +431,26 @@ impl Session {
     /// La fiche : sa description, puis ses captures dans l'ordre d'affichage.
     fn show(&self, app: &AppInfo) {
         if app.description.is_empty() {
-            println!("Description : aucune");
+            say!("Description : aucune");
         } else {
-            println!("Description :");
+            say!("Description :");
             for line in app.description.lines() {
                 if line.trim().is_empty() {
-                    println!();
+                    say!();
                 } else {
-                    println!("  {line}");
+                    say!("  {line}");
                 }
             }
         }
         if app.screenshots.is_empty() {
-            println!("Captures d'écran : aucune");
+            say!("Captures d'écran : aucune");
         } else {
-            println!(
+            say!(
                 "Captures d'écran : {} sur {MAX_SCREENSHOTS}",
                 app.screenshots.len()
             );
             for (index, screenshot) in app.screenshots.iter().enumerate() {
-                println!("  {}. {}", index + 1, RemoteLabel(screenshot));
+                say!("  {}. {}", index + 1, RemoteLabel(screenshot));
             }
         }
     }
@@ -466,14 +466,14 @@ impl Session {
                 .api
                 .update_app(slug, &changes)
                 .map_err(|error| failure(error, "modification de la description"))?;
-            println!("✓ Description {}.", describe_text(description));
+            say!("✓ Description {}.", describe_text(description));
         }
         for remote in &plan.remove {
             self.connection
                 .api
                 .delete_screenshot(slug, &remote.id)
                 .map_err(|error| failure(error, "retrait d'une capture"))?;
-            println!("✓ Capture retirée : {}", RemoteLabel(remote));
+            say!("✓ Capture retirée : {}", RemoteLabel(remote));
         }
         // Identifiant sur le serveur de chaque image, par SHA-256.
         let mut ids: Vec<(String, String, String)> = self
@@ -501,7 +501,7 @@ impl Session {
                 screenshot.sha256
             );
             if created {
-                println!(
+                say!(
                     "✓ Capture envoyée : {} ({} × {}, {})",
                     local.name(),
                     local.width,
@@ -509,7 +509,7 @@ impl Session {
                     am_protocol::human_size(local.png.len() as u64)
                 );
             } else {
-                println!("✓ Capture déjà sur le serveur : {}", local.name());
+                say!("✓ Capture déjà sur le serveur : {}", local.name());
             }
             ids.push((local.sha256.clone(), screenshot.id, screenshot.caption));
         }
@@ -530,7 +530,7 @@ impl Session {
                         .map_err(|error| {
                             failure(error, format!("légende de {}", local.path.display()))
                         })?;
-                    println!("✓ Légende de {} : {}", local.name(), quoted(&local.caption));
+                    say!("✓ Légende de {} : {}", local.name(), quoted(&local.caption));
                 }
             }
             if plan.reorder {
@@ -542,7 +542,7 @@ impl Session {
                     .api
                     .order_screenshots(slug, &order)
                     .map_err(|error| failure(error, "ordre des captures"))?;
-                println!("✓ Captures remises dans l'ordre demandé.");
+                say!("✓ Captures remises dans l'ordre demandé.");
             }
         }
         Ok(())

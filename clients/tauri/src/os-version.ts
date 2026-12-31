@@ -38,7 +38,7 @@ export function parseOsVersion(text: string): bigint[] | null {
       break;
     }
   }
-  while (components.length > 1 && components.at(-1) === 0n) {
+  while (components.length > 1 && components[components.length - 1] === 0n) {
     components.pop();
   }
   return components.length === 0 ? null : components;

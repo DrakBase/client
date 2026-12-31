@@ -4,14 +4,17 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
 use super::compose::BuildSpec;
+use crate::console;
+use crate::probe::{self, PATIENCE};
 
 /// Pour les essais : le programme `docker` à employer, à la place de celui du PATH.
 pub const DOCKER_VAR: &str = "APPSMARKET_DOCKER";
@@ -38,7 +41,11 @@ fn docker() -> Command {
 
 /// Lance `docker` et rend sa sortie ; en cas d'échec, sa sortie d'erreur.
 fn output(command: &mut Command) -> Result<Vec<u8>, String> {
-    match command.output() {
+    read(command.output())
+}
+
+fn read(output: std::io::Result<Output>) -> Result<Vec<u8>, String> {
+    match output {
         Ok(output) if output.status.success() => Ok(output.stdout),
         Ok(output) => {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -60,8 +67,21 @@ fn missing() -> String {
     )
 }
 
-fn text(command: &mut Command) -> Result<String, String> {
-    output(command).map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+/// La réponse, d'une ligne ou deux, à une question qui ne doit pas durer plus de `patience`.
+fn answer(command: &mut Command, patience: Duration) -> Result<String, String> {
+    let Some(output) = probe::ask(command, patience).transpose() else {
+        return Err(format!("aucune réponse en {} s", patience.as_secs()));
+    };
+    read(output).map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+}
+
+/// La version du moteur Docker, ou ce qui l'empêche de répondre.
+pub fn engine() -> Result<String, String> {
+    answer(
+        docker().args(["version", "--format", "{{.Server.Version}}"]),
+        PATIENCE,
+    )
+    .map_err(|problem| format!("Docker ne répond pas : {}", first_line(&problem)))
 }
 
 /// Versions de Docker (le moteur), de buildx et de Docker Compose, ou ce qui les empêche.
@@ -73,7 +93,7 @@ pub struct Tools {
 
 impl Tools {
     pub fn detect() -> Self {
-        if let Err(error) = docker().arg("--version").output()
+        if let Err(error) = probe::ask(docker().arg("--version"), PATIENCE)
             && error.kind() == ErrorKind::NotFound
         {
             return Self {
@@ -82,9 +102,8 @@ impl Tools {
                 compose: Err(missing()),
             };
         }
-        let engine = text(docker().args(["version", "--format", "{{.Server.Version}}"]))
-            .map_err(|problem| format!("Docker ne répond pas : {}", first_line(&problem)));
-        let buildx = text(docker().args(["buildx", "version"]))
+        let engine = engine();
+        let buildx = answer(docker().args(["buildx", "version"]), PATIENCE)
             .map(|line| {
                 // « github.com/docker/buildx v0.37.2 2d379c0… »
                 line.split_whitespace()
@@ -94,7 +113,7 @@ impl Tools {
                     .to_owned()
             })
             .map_err(|problem| format!("docker buildx indisponible : {}", first_line(&problem)));
-        let compose = text(docker().args(["compose", "version", "--short"]))
+        let compose = answer(docker().args(["compose", "version", "--short"]), PATIENCE)
             .map(|version| version.trim_start_matches('v').to_owned())
             .map_err(|problem| format!("docker compose indisponible : {}", first_line(&problem)));
         Self {
@@ -194,31 +213,50 @@ pub fn build(spec: &BuildSpec, platforms: &[&str], dest: &Path) -> Result<()> {
         .arg(platforms.join(","))
         .args(["--provenance=false", "--sbom=false", "--output"])
         .arg(format!("type=oci,tar=false,dest={}", dest.display()))
-        .args(spec.buildx_args())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    if spec.dockerfile_inline.is_some() {
-        command.stdin(Stdio::piped());
-    }
-    let mut child = command.spawn().map_err(|error| match error.kind() {
+        .args(spec.buildx_args());
+    let inline = spec.dockerfile_inline.as_deref().map(str::as_bytes);
+    let status = console::run(&mut command, inline).map_err(|error| match error.kind() {
         ErrorKind::NotFound => anyhow!(
             "{} introuvable : installe Docker (Docker Desktop, OrbStack…)",
             program().to_string_lossy()
         ),
         _ => anyhow!("docker buildx build : {error}"),
     })?;
-    if let Some(inline) = &spec.dockerfile_inline
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin
-            .write_all(inline.as_bytes())
-            .context("envoi du Dockerfile à docker buildx build")?;
-    }
-    let status = child.wait().context("docker buildx build")?;
     if !status.success() {
         bail!(
             "docker buildx build a échoué ({status}). Si le constructeur ne sait pas produire d'images OCI multi-plateformes, active le stockage d'images containerd de Docker, ou crée un constructeur : docker buildx create --use --driver docker-container"
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn a_frozen_docker_is_not_waited_for() {
+        let problem = answer(&mut shell("exec sleep 60"), Duration::from_secs(1)).unwrap_err();
+        assert_eq!(problem, "aucune réponse en 1 s");
+    }
+
+    #[test]
+    fn an_answer_is_read_and_a_refusal_explained() {
+        assert_eq!(
+            answer(&mut shell("echo 29.8.2"), PATIENCE).as_deref(),
+            Ok("29.8.2")
+        );
+        assert_eq!(
+            answer(&mut shell("echo arrêté >&2; exit 1"), PATIENCE),
+            Err("arrêté".to_owned())
+        );
+        let absent = answer(&mut Command::new("/nulle/part/docker"), PATIENCE);
+        assert!(absent.unwrap_err().contains("introuvable"));
+    }
 }

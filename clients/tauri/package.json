@@ -1,7 +1,7 @@
 {
   "name": "@drakbase/tauri",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Aide TypeScript des apps Tauri 2 pour les mises à jour de DrakBase - Apps Market",
   "type": "module",
   "license": "MIT",
@@ -20,7 +20,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint . --max-warnings 0",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b tsconfig.json tsconfig.consumer.json"
   },
   "peerDependencies": {
     "@tauri-apps/api": "^2.12.0",

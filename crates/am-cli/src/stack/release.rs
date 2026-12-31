@@ -59,7 +59,7 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
     let version = options.version;
     let project = StackProject::at(options.dir)?;
     let manifest = project.manifest()?;
-    println!(
+    say!(
         "Stack   : {} (service {}, plateformes {})",
         project::display(&project.dir),
         manifest.service,
@@ -108,14 +108,14 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
     // celle par laquelle l'outil publie (un tunnel, une adresse interne).
     let public_server = session.public_server()?;
     let host = public_server.image_host();
-    println!("Docker  : {}", Tools::detect().require()?);
+    say!("Docker  : {}", Tools::detect().require()?);
 
     // Les règles du compose, avec des empreintes provisoires, avant de construire.
-    println!();
-    println!("Compose :");
+    say!();
+    say!("Compose :");
     let first = examine(&project, &manifest, app, host, None)?;
     for image in &first.plan.images {
-        println!(
+        say!(
             "· image {} : services {} (construite par {})",
             image.name,
             image.services().join(", "),
@@ -123,7 +123,7 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
         );
     }
     for note in &first.plan.notes {
-        println!("! {note}");
+        say!("! {note}");
     }
 
     // 1 et 2 : construction, puis recompression.
@@ -138,15 +138,15 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
         .collect();
     let mut prepared: Vec<PreparedImage> = Vec::new();
     for image in &first.plan.images {
-        println!();
-        println!(
+        say!();
+        say!(
             "Construction de l'image {} ({}) :",
             image.name,
             platforms.join(", ")
         );
         let oci_dir = work.path().join("oci").join(&image.name);
         docker::build(&image.build, &platforms, &oci_dir)?;
-        println!("Recompression des couches de l'image {} :", image.name);
+        say!("Recompression des couches de l'image {} :", image.name);
         prepared.push(images::prepare(
             &image.name,
             &oci_dir,
@@ -160,20 +160,20 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
         .collect();
 
     // 4 : compose publié et contrôlé.
-    println!();
+    say!();
     let examination = examine(&project, &manifest, app, host, Some(&digests))?;
-    println!("✓ compose publié conforme aux règles des stacks");
+    say!("✓ compose publié conforme aux règles des stacks");
     let report = &examination.report;
     if report.permissions.is_empty() {
-        println!("  La stack ne demande rien de particulier à la machine.");
+        say!("  La stack ne demande rien de particulier à la machine.");
     } else {
-        println!("  Ce que la stack demande à la machine, que l'agent fera accepter :");
+        say!("  Ce que la stack demande à la machine, que l'agent fera accepter :");
         for permission in &report.permissions {
-            println!("  · {permission}");
+            say!("  · {permission}");
         }
     }
     for warning in &report.warnings {
-        eprintln!("attention : {warning}");
+        alert!("attention : {warning}");
     }
 
     // 5 : archive et signatures, une par arch.
@@ -189,7 +189,7 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
     for (_, path) in &archives {
         files::replace(path, &bytes)?;
     }
-    println!(
+    say!(
         "✓ Archives : {} ({} chacune)",
         archives
             .iter()
@@ -201,7 +201,7 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
     let paths: Vec<&Path> = archives.iter().map(|(_, path)| path.as_path()).collect();
     let signed = sign::sign_files(&paths, app, version, options.key, home, secrets)?;
     for signature in &signed {
-        println!(
+        say!(
             "✓ Signature : {}, clé {}",
             project::display(&signature.sig_path),
             sign::describe_key(signature, app)
@@ -223,7 +223,7 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
         .collect::<Result<Vec<_>>>()?;
     let artifacts = artifact::prepare(&designations, app, version)?;
     session.deliver_with(&request, &artifacts, |api| {
-        println!("Images :");
+        say!("Images :");
         images::upload(api, app, &prepared, &|path, size| {
             session.check_size(path, size)
         })
@@ -241,10 +241,10 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
                 .is_some_and(|id| key.key_id.eq_ignore_ascii_case(id))
         })
         .map(|key| key.public_key.clone());
-    println!();
+    say!();
     match public_key {
         Some(key) => {
-            println!(
+            say!(
                 "Installation sur une machine Linux{} : la commande à transmettre, clé publique comprise.",
                 if options.publish {
                     ""
@@ -253,11 +253,11 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
                 }
             );
             for line in install_commands(&public_server, app, &key, options.channel) {
-                println!("  {line}");
+                say!("  {line}");
             }
-            println!("  sudo drakbase-stack auto on");
+            say!("  sudo drakbase-stack auto on");
         }
-        None => println!(
+        None => say!(
             "La clé qui signe cette version n'est pas déclarée sur le serveur : la commande d'installation n'est pas affichée."
         ),
     }

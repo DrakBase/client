@@ -138,10 +138,10 @@ pub fn run(args: Args) -> Result<ExitCode> {
     let data =
         File::open(&args.file).with_context(|| format!("ouverture de {}", args.file.display()))?;
 
-    println!("Fichier   : {}", args.file.display());
-    println!("Signature : {signature_origin}");
-    println!("Clé       : {} ({key_origin})", key.key_id());
-    println!();
+    say!("Fichier   : {}", args.file.display());
+    say!("Signature : {signature_origin}");
+    say!("Clé       : {} ({key_origin})", key.key_id());
+    say!();
 
     let report = check(
         &key,
@@ -157,7 +157,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
             Status::Warning => "!",
             Status::NotChecked => "·",
         };
-        println!(
+        say!(
             "{symbol} {}. {} : {}",
             number + 1,
             outcome.check.title(),
@@ -165,19 +165,19 @@ pub fn run(args: Args) -> Result<ExitCode> {
         );
     }
     if let Some(verified) = &report.verified {
-        println!();
-        println!("Commentaire de confiance : {}", describe_comment(verified));
+        say!();
+        say!("Commentaire de confiance : {}", describe_comment(verified));
     }
-    println!();
+    say!();
     if report.accepted() {
         if expected.is_none() {
-            println!("Signature valide. Ajoute --version pour contrôler aussi la version signée.");
+            say!("Signature valide. Ajoute --version pour contrôler aussi la version signée.");
         } else {
-            println!("Signature valide.");
+            say!("Signature valide.");
         }
         Ok(ExitCode::SUCCESS)
     } else {
-        println!("Signature refusée.");
+        say!("Signature refusée.");
         Ok(ExitCode::FAILURE)
     }
 }
