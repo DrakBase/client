@@ -613,7 +613,7 @@ td + td{border-left:1px solid var(--line)}
 <div class="hero">
   <div class="hero-in">
     <div class="hero-text">
-      <p class="eyebrow">Guide des développeurs · mis à jour le 31 décembre 2026</p>
+      <p class="eyebrow">Guide des développeurs · mis à jour le 2 janvier 2027</p>
       <p class="wordmark">DrakBase</p>
       <h1>Publier ses apps sur DrakBase</h1>
       <p class="dek">Comment brancher une app macOS en Swift, une app Tauri ou une stack Docker sur le serveur de mises à jour DrakBase, puis y publier ses versions, de l'installation de l'outil à la première mise à jour reçue.</p>
@@ -622,9 +622,9 @@ td + td{border-left:1px solid var(--line)}
         <a class="btn is-ghost" href="https://github.com/DrakBase/client">Le dépôt DrakBase/client</a>
       </div>
     </div>
-    <div class="display-fig version-tag" aria-label="Outil drakbase, version 0.7.0, en ligne">
+    <div class="display-fig version-tag" aria-label="Outil drakbase, version 0.8.0, en ligne">
       <p class="version-label">Outil drakbase</p>
-      <div class="version-row"><span class="version-num">0.7.0</span><span class="plaque plaque-sm">en ligne</span></div>
+      <div class="version-row"><span class="version-num">0.8.0</span><span class="plaque plaque-sm">en ligne</span></div>
     </div>
   </div>
 </div>
@@ -740,7 +740,7 @@ td + td{border-left:1px solid var(--line)}
 
     <h4>Installer l'outil</h4>
     <p>Une fois par Mac :</p>
-    <pre class="cmd">cargo install --git https&#58;//github.com/DrakBase/client --tag v0.7.0 am-cli --locked</pre>
+    <pre class="cmd">cargo install --git https&#58;//github.com/DrakBase/client --tag v0.8.0 am-cli --locked</pre>
 
     <h4 data-for="swift tauri">Créer le certificat de signature (apps macOS)</h4>
     <p data-for="swift tauri">Un certificat auto-signé suffit. Dans Trousseau d'accès (à ouvrir par Spotlight) : menu Trousseau d'accès › Assistant de certification › Créer un certificat…, avec un nom à vous, le type d'identité « Racine auto-signée » et le type de certificat « Signature de code ». Toutes les versions d'une app sont signées par ce même certificat.</p>
@@ -838,8 +838,9 @@ td + td{border-left:1px solid var(--line)}
       <li class="step">
         <span class="step-num"></span>
         <div class="step-body">
-          <h4>Faire valider l'app par un superadmin</h4>
-          <p>Cette page est réservée aux <span class="gloss">superadmins<button class="gloss-i" type="button" aria-expanded="false" aria-controls="g-superadmin" aria-label="Définition de : superadmin">i</button><span class="gloss-pop" id="g-superadmin" role="tooltip" hidden>Le rôle qui peut tout faire dans l'administration, dont créer des apps. Un éditeur, lui, ne gère que les apps qui lui sont confiées.</span></span>. Un éditeur leur envoie l'adresse affichée par le terminal, qui se termine par <code>/admin/add-app#…</code>. Le superadmin vérifie que la page montre le même identifiant de clé que le terminal, puis valide : le même clic crée l'app, active sa clé et vous ajoute à ses éditeurs. L'outil attend 15 minutes au plus ; relancer <code>drakbase init</code> reprend là où il s'était arrêté.</p>
+          <h4>Valider l'app, puis la faire confirmer</h4>
+          <p>Dans cette page, connecté avec le compte de votre jeton, vérifiez que l'identifiant de clé est celui du terminal, puis validez : le même clic crée l'app et active sa clé. L'outil attend 15 minutes au plus ; relancer <code>drakbase init</code> reprend là où il s'était arrêté.</p>
+          <p>L'app d'un éditeur n'est pas encore visible en ligne : un <span class="gloss">superadmin<button class="gloss-i" type="button" aria-expanded="false" aria-controls="g-superadmin" aria-label="Définition de : superadmin">i</button><span class="gloss-pop" id="g-superadmin" role="tooltip" hidden>Le rôle qui peut tout faire dans l'administration, dont mettre une nouvelle app en ligne. Un éditeur, lui, ne gère que ses apps et celles qui lui sont confiées.</span></span> doit la confirmer. Envoyez-lui l'adresse que donnent la page et le terminal, qui contient <code>/admin/add-app#…</code>. En attendant, vous pouvez déjà y publier des versions : elles seront en ligne avec l'app.</p>
         </div>
       </li>
       <li class="step" data-for="swift tauri">
@@ -980,7 +981,7 @@ sudo drakbase-stack auto on</pre>
       <span class="section-num"></span>
       <h3>Remplir la fiche publique</h3>
     </div>
-    <p>À la première publication, la page publique de l'app est vide : elle attend une description et des captures d'écran. Le jeton doit porter le droit « Modifier la fiche ».</p>
+    <p>Une version stable n'est publiée que si la page publique de l'app a une description et au moins une capture d'écran. Un brouillon et une bêta s'en passent. Le jeton doit porter le droit « Modifier la fiche ».</p>
     <ol class="steps">
       <li class="step">
         <span class="step-num"></span>
@@ -1031,6 +1032,7 @@ sudo drakbase-stack auto on</pre>
           <tr><td>Le jeton est refusé : expiré, révoqué ou sans le bon droit</td><td>Créer un nouveau jeton dans « Mon compte », puis relancer <code>drakbase login</code>.</td></tr>
           <tr><td>Le mot de passe de la clé principale manque dans le trousseau</td><td>Lancer <code>drakbase backup &lt;slug&gt;</code>, qui le vérifie puis l'y range.</td></tr>
           <tr><td>La version est déjà publiée, ou l'envoi répond « conflict »</td><td>Monter le numéro de version : une version publiée ne change plus.</td></tr>
+          <tr><td>Il manque une description ou une capture d'écran à la page publique de l'app</td><td><a href="#s-fiche">Remplir la fiche publique</a>, puis relancer la même commande, ou publier en bêta.</td></tr>
           <tr><td>La version est déjà publiée en bêta</td><td>La passer en stable dans l'administration, sans rien renvoyer.</td></tr>
           <tr><td>La page publique ne montre pas l'app</td><td>Cocher « Visible sur la page publique » (onglet « Informations »), et publier une version stable.</td></tr>
           <tr><td>L'outil est connecté au mauvais serveur, ou avec le jeton d'un autre compte</td><td><code>drakbase logout</code>, puis <code>drakbase login</code>.</td></tr>
@@ -1059,7 +1061,7 @@ sudo drakbase-stack auto on</pre>
     <h4>Le gestionnaire de mots de passe</h4>
     <p>L'outil range dans votre gestionnaire de mots de passe une copie des clés de chaque app : <span class="gloss">KeePassXC<button class="gloss-i" type="button" aria-expanded="false" aria-controls="g-keepassxc" aria-label="Définition de : KeePassXC">i</button><span class="gloss-pop" id="g-keepassxc" role="tooltip" hidden>Un gestionnaire de mots de passe libre, qui range tout dans un seul fichier chiffré. L'outil drakbase y écrit lui-même une copie des clés de chaque app.</span></span>, 1Password ou Bitwarden, celui que vous utilisez déjà. L'outil passe par son outil en ligne de commande : <code>keepassxc-cli</code>, fourni avec KeePassXC ; <code>op</code> (1Password CLI), relié à l'app 1Password par son réglage « Intégrer à 1Password CLI » ; <code>bw</code> (Bitwarden CLI, <code>brew install bitwarden-cli</code>), connecté une fois au compte par <code>bw login</code>. 1Password et Bitwarden n'ont encore été essayés que sur des imitations de leurs outils : vérifiez que les entrées sont bien dans votre gestionnaire.</p>
     <h4>La version de l'outil</h4>
-    <p>La commande d'installation télécharge le code depuis le dépôt public, à l'étiquette de la version voulue (v0.7.0 au 31 décembre 2026), et place la commande drakbase dans <code>~/.cargo/bin/</code>, le dossier des programmes installés par cargo dans votre dossier personnel. La dernière étiquette se lit avec <code>git ls-remote --tags --refs https&#58;//github.com/DrakBase/client.git 'v*'</code>.</p>
+    <p>La commande d'installation télécharge le code depuis le dépôt public, à l'étiquette de la version voulue (v0.8.0 au 2 janvier 2027), et place la commande drakbase dans <code>~/.cargo/bin/</code>, le dossier des programmes installés par cargo dans votre dossier personnel. La dernière étiquette se lit avec <code>git ls-remote --tags --refs https&#58;//github.com/DrakBase/client.git 'v*'</code>.</p>
     <h4 data-for="swift tauri">Le nom exact du certificat</h4>
     <pre data-for="swift tauri" class="cmd">security find-identity -v -p codesigning</pre>
     <p data-for="swift tauri">C'est ce nom, entre guillemets, que prennent <code>--sign-id</code>, <code>codesign</code> et le réglage de signature de Xcode. S'il n'apparaît pas, ouvrir le certificat dans Trousseau d'accès et choisir « Toujours approuver » pour la signature de code, sous « Se fier ». Toutes les versions d'une app sont signées par ce même certificat : en changer demande une version de transition, qui déclare le nouveau.</p>
@@ -1114,7 +1116,7 @@ sudo drakbase-stack auto on</pre>
         <div class="tb-group is-todo">
           <p class="tb-title"><span class="tb-badge" aria-hidden="true">4</span>Reste à écrire</p>
           <ul class="tb-list">
-            <li>la dépendance au paquet, produit <code>DrakBase</code>, depuis <code>https&#58;//github.com/DrakBase/client.git</code> à partir de la 0.7.0 ;</li>
+            <li>la dépendance au paquet, produit <code>DrakBase</code>, depuis <code>https&#58;//github.com/DrakBase/client.git</code> à partir de la 0.8.0 ;</li>
             <li>une attente au tout début du programme, avant tout le reste, pour que la nouvelle version laisse l'ancienne se fermer (<code>RelaunchGate.waitForPreviousInstance()</code>) ;</li>
             <li>l'objet qui cherche et installe les mises à jour, avec sa fenêtre (<code>Updater</code> et <code>UpdatePrompt</code>) ;</li>
             <li>le menu « Rechercher les mises à jour… » et la section des réglages (<code>UpdatesCommands</code>, <code>UpdateSettingsSection</code>).</li>
@@ -1157,8 +1159,8 @@ sudo drakbase-stack auto on</pre>
         <span class="step-num"></span>
         <div class="step-body">
           <h4>Ajouter le paquet</h4>
-          <p>Dans Xcode : File › Add Package Dependencies…, adresse <code>https&#58;//github.com/DrakBase/client.git</code>, à partir de la version 0.7.0, produit <code>DrakBase</code>. Pour un paquet SwiftPM, dans <code>Package.swift</code> :</p>
-          <pre class="cmd">.package(url: "https&#58;//github.com/DrakBase/client.git", from: "0.7.0"),
+          <p>Dans Xcode : File › Add Package Dependencies…, adresse <code>https&#58;//github.com/DrakBase/client.git</code>, à partir de la version 0.8.0, produit <code>DrakBase</code>. Pour un paquet SwiftPM, dans <code>Package.swift</code> :</p>
+          <pre class="cmd">.package(url: "https&#58;//github.com/DrakBase/client.git", from: "0.8.0"),
 // puis, dans les dépendances de la cible de l'app :
 .product(name: "DrakBase", package: "client"),</pre>
           <p>L'app n'importe qu'un module, <code>DrakBase</code>, sans aucune autre dépendance.</p>
@@ -1288,7 +1290,7 @@ function Updates() {
     <div class="note is-caution" data-for="tauri">>
       <span class="note-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path class="ni-warn" d="M12 3.6L21.4 20H2.6Z"/><path class="ni-warn" d="M12 9.6v4.6"/><circle class="ni-dot" cx="12" cy="17.1" r="1.15"/></svg></span>
       <span class="note-kind">Mise en garde</span>
-      <p>Une app Tauri branchée avant la 0.5 reste sur l'ancienne aide : en 0.x, la plage <code>^0.4.0</code> ne reçoit jamais la 0.5, et <code>npm update</code> n'y change rien. Sans l'aide 0.5.1 ou plus et le plugin de version du système, un Mac resté sur un ancien macOS reçoit une version qu'il ne peut pas lancer. Suggestion : relancer <code>drakbase init &lt;slug&gt;</code>, qui monte la plage à la version de l'outil (<code>^0.7.0</code>) et ajoute le plugin, puis <code>npm install</code>, et déclarer le plugin côté Rust ; <code>drakbase doctor</code> le signale tant que ce n'est pas fait.</p>
+      <p>Une app Tauri branchée avant la 0.5 reste sur l'ancienne aide : en 0.x, la plage <code>^0.4.0</code> ne reçoit jamais la 0.5, et <code>npm update</code> n'y change rien. Sans l'aide 0.5.1 ou plus et le plugin de version du système, un Mac resté sur un ancien macOS reçoit une version qu'il ne peut pas lancer. Suggestion : relancer <code>drakbase init &lt;slug&gt;</code>, qui monte la plage à la version de l'outil (<code>^0.8.0</code>) et ajoute le plugin, puis <code>npm install</code>, et déclarer le plugin côté Rust ; <code>drakbase doctor</code> le signale tant que ce n'est pas fait.</p>
     </div>
     <div class="note is-caution">
       <span class="note-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path class="ni-warn" d="M12 3.6L21.4 20H2.6Z"/><path class="ni-warn" d="M12 9.6v4.6"/><circle class="ni-dot" cx="12" cy="17.1" r="1.15"/></svg></span>
@@ -1315,7 +1317,7 @@ drakbase doctor monapp --bundle dist/MonApp.app</pre>
     <p data-for="swift"><code>drakbase release</code> fabrique ensuite l'archive de mise à jour et l'image disque d'installation (DMG), les signe avec la clé de l'app et les envoie en brouillon. Le numéro de version est lu dans l'app elle-même (<code>CFBundleShortVersionString</code>).</p>
 
     <h4 data-for="tauri" id="t-construire-tauri">Une app Tauri</h4>
-    <p data-for="tauri"><code>drakbase exec</code> prête la clé de signature à Tauri le temps de la commande. <code>drakbase publish</code> envoie les fichiers produits dans <code>src-tauri/target/…/bundle/</code>, chacun avec sa signature <code>.sig</code> à côté, sauf le DMG :</p>
+    <p data-for="tauri"><code>drakbase exec</code> prête la clé de signature à Tauri le temps de la commande. Tauri ne signe pas le DMG : <code>drakbase publish</code> s'en charge. Il envoie les fichiers produits dans <code>src-tauri/target/…/bundle/</code>, chacun avec sa signature <code>.sig</code> à côté :</p>
     <ul data-for="tauri">
       <li>pour macOS, l'archive <code>.app.tar.gz</code> et le <code>.dmg</code> ;</li>
       <li>pour Linux, l'<span class="gloss">AppImage<button class="gloss-i" type="button" aria-expanded="false" aria-controls="g-appimage" aria-label="Définition de : AppImage">i</button><span class="gloss-pop" id="g-appimage" role="tooltip" hidden>Un format d'app Linux : un seul fichier, lancé sans installation. C'est la seule forme qu'une app Tauri sait remplacer elle-même sous Linux.</span></span> ;</li>
@@ -1389,7 +1391,7 @@ drakbase doctor monapp --bundle dist/MonApp.app</pre>
   </section>
 </section>
 
-<footer class="foot">Sources : le dépôt public DrakBase/client (README, clients/swift/DrakBase/README.md, clients/tauri/README.md, docs/PROTOCOLE.md, docs/API.md) et la skill DrakBase/skill, relus à la version 0.6.0, le 24 novembre 2026, puis repris pour la 0.7.0, le 31 décembre 2026.</footer>
+<footer class="foot">Sources : le dépôt public DrakBase/client (README, clients/swift/DrakBase/README.md, clients/tauri/README.md, docs/PROTOCOLE.md, docs/API.md) et la skill DrakBase/skill, relus à la version 0.6.0, le 24 novembre 2026, puis repris pour la 0.8.0, le 2 janvier 2027.</footer>
 
 </div>
 
