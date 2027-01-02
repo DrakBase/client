@@ -1,6 +1,7 @@
 //! Artefacts à envoyer : leur emplacement (OS, arch, type), donné sous la forme
 //! `darwin/universal/app=Nom-1.2.0.app.tar.gz` ou déduit du fichier, et leur signature `.sig`, lue
-//! à côté (sauf pour un dmg). Une archive macOS est lue pour son identifiant, sa version et ses
+//! à côté. Un dmg que rien n'a signé l'est ici : `tauri build` ne signe que ses archives de mise à
+//! jour, et le serveur refuse tout fichier sans signature. Une archive macOS est lue pour son identifiant, sa version et ses
 //! processeurs, qui donnent aussi son arch. Une archive de stack (`.stack.tar.gz`) est lue et
 //! contrôlée comme le fera le serveur, et un exécutable Linux (`bin`) se reconnaît à son en-tête
 //! ELF, qui donne son arch et dit s'il s'exécute : un fichier objet est refusé ici, comme le
@@ -22,6 +23,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::files;
 use crate::home::AppSlug;
 use crate::macos::{self, ArchiveContents};
+use crate::sign::Signer;
 
 /// Emplacement d'un artefact dans une version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,8 +85,8 @@ pub struct LocalArtifact {
     /// Nom envoyé dans `X-AppsMarket-Filename`, réduit à `[A-Za-z0-9._-]` comme le fait le serveur.
     pub upload_name: String,
     pub size: u64,
-    /// Contenu du `.sig`, sans blanc autour ; absent pour un dmg.
-    pub signature: Option<String>,
+    /// Contenu du `.sig`, sans blanc autour.
+    pub signature: String,
     /// Pour une archive macOS : ce qu'elle contient.
     pub contents: Option<ArchiveContents>,
     /// Pour une archive de stack : son `stack.json`, publié.
@@ -129,11 +131,13 @@ impl Designation {
 }
 
 /// Lit les artefacts désignés et contrôle tout ce qui peut l'être sans le serveur : emplacements
-/// distincts, archive macOS ou de stack lisible et à la bonne version, signature présente.
+/// distincts, archive macOS ou de stack lisible et à la bonne version, signature présente. Une fois
+/// ces contrôles passés, `signer` signe les dmg qui ne le sont pas, ou plus depuis qu'ils ont changé.
 pub fn prepare(
     designations: &[Designation],
     app: &AppSlug,
     version: &Version,
+    signer: &Signer<'_>,
 ) -> Result<Vec<LocalArtifact>> {
     let mut found = Vec::new();
     for designation in designations {
@@ -141,36 +145,60 @@ pub fn prepare(
     }
     resolve_dmg_archs(&mut found)?;
 
-    let mut artifacts: Vec<LocalArtifact> = Vec::new();
+    let mut placed: Vec<(Slot, Found, Option<String>)> = Vec::new();
     for item in found {
         let arch = item.arch.expect("arch résolue");
         let slot = Slot::new(item.bundle_type.os(), arch, item.bundle_type)
             .with_context(|| item.path.display().to_string())?;
-        if let Some(other) = artifacts.iter().find(|artifact| artifact.slot == slot) {
+        if let Some((_, other, _)) = placed.iter().find(|(taken, ..)| *taken == slot) {
             bail!(
                 "{} et {} vont tous deux à l'emplacement {slot} : une version n'a qu'un artefact par emplacement",
                 other.path.display(),
                 item.path.display()
             );
         }
-        let signature = if slot.bundle_type == BundleType::Dmg {
+        let signature = if slot.bundle_type == BundleType::Dmg && !is_signed(&item.path) {
             None
         } else {
             Some(read_signature(&item.path, version)?)
         };
-        artifacts.push(LocalArtifact {
-            slot,
-            upload_name: upload_name(&item.file_name)
-                .with_context(|| item.path.display().to_string())?,
-            path: item.path,
-            file_name: item.file_name,
-            size: item.size,
-            signature,
-            contents: item.contents,
-            stack: item.stack,
-        });
+        placed.push((slot, item, signature));
     }
-    Ok(artifacts)
+    let unsigned: Vec<&Path> = placed
+        .iter()
+        .filter(|(.., signature)| signature.is_none())
+        .map(|(_, item, _)| item.path.as_path())
+        .collect();
+    signer.sign(&unsigned, app, version)?;
+
+    placed
+        .into_iter()
+        .map(|(slot, item, signature)| {
+            Ok(LocalArtifact {
+                slot,
+                upload_name: upload_name(&item.file_name)
+                    .with_context(|| item.path.display().to_string())?,
+                signature: match signature {
+                    Some(signature) => signature,
+                    None => read_signature(&item.path, version)?,
+                },
+                path: item.path,
+                file_name: item.file_name,
+                size: item.size,
+                contents: item.contents,
+                stack: item.stack,
+            })
+        })
+        .collect()
+}
+
+/// Le fichier a-t-il une `.sig`, écrite depuis sa dernière modification ?
+fn is_signed(path: &Path) -> bool {
+    let modified = |path: &Path| fs::metadata(path).and_then(|metadata| metadata.modified());
+    match (modified(&files::with_suffix(path, ".sig")), modified(path)) {
+        (Ok(signed), Ok(changed)) => signed >= changed,
+        _ => false,
+    }
 }
 
 /// Un artefact lu, dont l'arch peut rester à déduire (dmg).

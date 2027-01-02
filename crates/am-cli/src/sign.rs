@@ -63,6 +63,35 @@ enum PasswordOrigin {
     Stored(String),
 }
 
+/// De quoi signer, avec la clé de l'app, ce que rien n'a encore signé.
+pub struct Signer<'a> {
+    pub home: &'a Home,
+    pub secrets: &'a Secrets,
+    /// Fichier de la clé secrète, à la place de `TAURI_SIGNING_PRIVATE_KEY` et de la clé de l'app.
+    pub key: Option<&'a Path>,
+}
+
+impl Signer<'_> {
+    /// Signe ces fichiers, et le dit ; sans fichier, ne lit ni clé ni mot de passe.
+    pub(crate) fn sign(&self, files: &[&Path], app: &AppSlug, version: &Version) -> Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let signed = sign_files(files, app, version, self.key, self.home, self.secrets)?;
+        for signature in &signed {
+            say!(
+                "✓ Signature : {}, clé {}",
+                signature.sig_path.display(),
+                describe_key(signature, app)
+            );
+        }
+        if let Some(first) = signed.first() {
+            warn_if_foreign(first, app, self.home);
+        }
+        Ok(())
+    }
+}
+
 /// Une signature écrite à côté du fichier.
 pub(crate) struct Signed {
     pub(crate) sig_path: PathBuf,
@@ -104,7 +133,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
 /// de `TAURI_SIGNING_PRIVATE_KEY`, sinon la clé principale de l'app ; le mot de passe est celui de
 /// `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, sinon celui que gardent les `secrets` pour cette clé,
 /// sinon une saisie au terminal.
-pub(crate) fn sign_file(
+fn sign_file(
     file: &Path,
     app: &AppSlug,
     version: &Version,

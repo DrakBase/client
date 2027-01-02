@@ -1,5 +1,6 @@
-//! Adresse du serveur et jeton d'API, rangés par `drakbase login`, et mots de passe des clés de
-//! signature, rangés par `keygen`, `backup` et `restore` : dans le trousseau macOS, ou, pour les
+//! Adresse du serveur et jeton d'API, rangés par `drakbase login`, mots de passe des clés de
+//! signature, rangés par `keygen`, `backup` et `restore`, et clé d'API de Claude, que l'app de bureau
+//! range et emploie seule : dans le trousseau macOS, ou, pour les
 //! essais seulement, dans des fichiers du dossier de l'outil (`APPSMARKET_CREDENTIALS=file`). Les
 //! tests et les essais n'écrivent ainsi jamais dans le vrai trousseau.
 
@@ -32,6 +33,9 @@ const SERVICE: &str = "appsmarket";
 /// Service des mots de passe des clés de signature : un élément par clé, dont le compte est
 /// l'identifiant.
 const KEY_SERVICE: &str = "appsmarket-key";
+/// Service de la clé d'API de Claude, et son compte.
+const CLAUDE_SERVICE: &str = "appsmarket-claude";
+const CLAUDE_ACCOUNT: &str = "anthropic";
 /// Clés des attributs rendus par le trousseau : `kSecAttrAccount` et `kSecValueData`.
 const ACCOUNT_ATTRIBUTE: &str = "acct";
 const DATA_ATTRIBUTE: &str = "v_Data";
@@ -99,8 +103,8 @@ pub struct Credentials {
     pub token: Token,
 }
 
-/// Où l'outil range ses secrets : l'adresse du serveur et le jeton d'une part, les mots de passe
-/// des clés de signature de l'autre, chacun sous l'identifiant de sa clé. Le trousseau macOS, ou,
+/// Où l'outil range ses secrets : l'adresse du serveur et le jeton, les mots de passe des clés de
+/// signature, chacun sous l'identifiant de sa clé, et la clé d'API de Claude. Le trousseau macOS, ou,
 /// pour les essais seulement, des fichiers en clair du dossier de l'outil.
 pub struct Secrets(Backend);
 
@@ -112,6 +116,8 @@ enum Backend {
         login: PathBuf,
         /// `key-passwords.json` : de l'identifiant de chaque clé à son mot de passe.
         key_passwords: PathBuf,
+        /// `claude.json` : la clé d'API de Claude.
+        claude: PathBuf,
     },
 }
 
@@ -142,6 +148,7 @@ impl Secrets {
         Self(Backend::Files {
             login: home.credentials_file(),
             key_passwords: home.key_passwords_file(),
+            claude: home.claude_file(),
         })
     }
 
@@ -293,6 +300,51 @@ impl Secrets {
                 passwords.insert(id, password.to_owned());
                 files::write_private_json(key_passwords, &passwords)
             }
+        }
+    }
+
+    /// La clé d'API de Claude, si elle est rangée.
+    pub fn claude_key(&self) -> Result<Option<String>> {
+        match &self.0 {
+            Backend::Keychain(keychain) => Ok(keychain
+                .find(CLAUDE_SERVICE, Some(CLAUDE_ACCOUNT))?
+                .map(|(_, key)| key)),
+            Backend::Files { claude, .. } => files::read_json(claude, ""),
+        }
+    }
+
+    /// Vrai si une clé de Claude est rangée ; comme pour un mot de passe, le trousseau le dit sans rien
+    /// demander.
+    pub fn has_claude_key(&self) -> Result<bool> {
+        match &self.0 {
+            Backend::Keychain(keychain) => keychain.has(CLAUDE_SERVICE, CLAUDE_ACCOUNT),
+            Backend::Files { claude, .. } => Ok(claude.exists()),
+        }
+    }
+
+    /// Range la clé d'API de Claude, à la place de l'ancienne.
+    pub fn save_claude_key(&self, key: &str) -> Result<()> {
+        match &self.0 {
+            Backend::Keychain(keychain) => keychain.put(
+                CLAUDE_SERVICE,
+                None,
+                CLAUDE_ACCOUNT,
+                "DrakBase - Apps Market : clé d'API de Claude",
+                key,
+            ),
+            Backend::Files { claude, .. } => files::write_private_json(claude, &key),
+        }
+    }
+
+    pub fn forget_claude_key(&self) -> Result<()> {
+        match &self.0 {
+            Backend::Keychain(keychain) => keychain.remove(CLAUDE_SERVICE, None).map(|_| ()),
+            Backend::Files { claude, .. } => match fs::remove_file(claude) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    Err(error).with_context(|| format!("suppression de {}", claude.display()))
+                }
+                _ => Ok(()),
+            },
         }
     }
 }
@@ -469,6 +521,22 @@ mod tests {
         );
     }
 
+    /// Une seule clé de Claude, qui se remplace et s'oublie : le même contrat pour les deux rangements.
+    fn check_claude_key(secrets: &Secrets) {
+        assert!(!secrets.has_claude_key().unwrap());
+        assert_eq!(secrets.claude_key().unwrap(), None);
+        secrets.save_claude_key("sk-ant-premiere").unwrap();
+        secrets.save_claude_key("sk-ant-seconde").unwrap();
+        assert!(secrets.has_claude_key().unwrap());
+        assert_eq!(
+            secrets.claude_key().unwrap().as_deref(),
+            Some("sk-ant-seconde")
+        );
+        secrets.forget_claude_key().unwrap();
+        secrets.forget_claude_key().unwrap();
+        assert_eq!(secrets.claude_key().unwrap(), None);
+    }
+
     #[test]
     fn server_addresses_are_reduced_to_their_origin() {
         for (input, origin) in [
@@ -591,6 +659,7 @@ mod tests {
         let path = parent.path().join("outil/key-passwords.json");
         let passwords = Secrets::files(&Home::at(&parent.path().join("outil")));
         check_key_passwords(&passwords);
+        check_claude_key(&passwords);
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -632,6 +701,7 @@ mod tests {
 
         // Les mots de passe des clés : un élément par clé, à côté du jeton, sans le toucher.
         check_key_passwords(&store);
+        check_claude_key(&store);
         assert_eq!(store.login().unwrap().unwrap().token.secret(), "amk_second");
 
         assert_eq!(

@@ -149,12 +149,12 @@ fn main() {
 
 ### Installation
 
-L'aide n'est pas publiée sur npm : elle s'installe depuis le dépôt public des clients de DrakBase, par HTTPS. Les versions suivent les étiquettes du dépôt (`v0.7.0`…). Jusqu'à la 0.2, le paquet s'appelait `@appsmarket/tauri`. npm n'en copie que le `package.json` de la racine, les sources de l'aide, ce guide et le `README.md` du dépôt, que npm ajoute toujours. Ses imports (`@tauri-apps/…`, `react`) se résolvent dans les dépendances de l'app, en un seul exemplaire.
+L'aide n'est pas publiée sur npm : elle s'installe depuis le dépôt public des clients de DrakBase, par HTTPS. Les versions suivent les étiquettes du dépôt (`v0.8.0`…). Jusqu'à la 0.2, le paquet s'appelait `@appsmarket/tauri`. npm n'en copie que le `package.json` de la racine, les sources de l'aide, ce guide et le `README.md` du dépôt, que npm ajoute toujours. Ses imports (`@tauri-apps/…`, `react`) se résolvent dans les dépendances de l'app, en un seul exemplaire.
 
 ```json
 {
   "dependencies": {
-    "@drakbase/tauri": "git+https://github.com/DrakBase/client.git#semver:^0.7.0",
+    "@drakbase/tauri": "git+https://github.com/DrakBase/client.git#semver:^0.8.0",
     "@tauri-apps/api": "2.12.4",
     "@tauri-apps/plugin-os": "2.4.0",
     "@tauri-apps/plugin-process": "2.4.0",

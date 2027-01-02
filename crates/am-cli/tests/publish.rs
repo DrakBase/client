@@ -16,12 +16,10 @@ use am_protocol::{Arch, BundleType, Channel, Os};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use support::fake_server::{
-    FakeApp as ServerApp, FakeArtifact, FakeKey, FakeRelease, FakeServer, State,
-};
+use support::fake_server::{FakeApp as ServerApp, FakeArtifact, FakeKey, FakeServer, State};
 use support::{
-    CPU_ARM64, CPU_X86_64, ELF_AARCH64, ELF_OBJECT, FakeApp, both, drakbase, elf, fixtures, login,
-    public_key, run, run_with_stdin, sign, stderr, stdout,
+    CPU_ARM64, CPU_X86_64, ELF_AARCH64, ELF_OBJECT, FIXTURE_PASSWORD, FakeApp, both, drakbase, elf,
+    fixtures, login, public_key, run, run_with_stdin, sign, stderr, stdout,
 };
 
 fn key_id(name: &str) -> String {
@@ -53,7 +51,11 @@ fn demo_app(version: &str) -> FakeApp<'_> {
 
 /// `drakbase publish --app test-app --version <version> --channel <canal>`, puis `extra`.
 fn publish(home: &Path, version: &str, channel: &str, extra: &[&str]) -> Output {
-    run(drakbase(home)
+    publish_with(&mut drakbase(home), version, channel, extra)
+}
+
+fn publish_with(tool: &mut Command, version: &str, channel: &str, extra: &[&str]) -> Output {
+    run(tool
         .args([
             "publish",
             "--app",
@@ -224,6 +226,7 @@ fn publish_sends_the_signed_artifacts_then_publishes() {
     sign(home.path(), &archive, "1.2.0", "test-app");
     let dmg = dir.join("Demo-1.2.dmg");
     fs::write(&dmg, "image disque de première installation").unwrap();
+    sign(home.path(), &dmg, "1.2.0", "test-app");
     let notes = home.path().join("notes.md");
     fs::write(&notes, "- Nouveauté\n").unwrap();
 
@@ -249,8 +252,10 @@ fn publish_sends_the_signed_artifacts_then_publishes() {
             size(&archive),
             key_id("test-app")
         ),
-        "✓ darwin/universal/dmg : Demo-1.2.dmg (38 o), sans signature (première installation)"
-            .to_owned(),
+        format!(
+            "✓ darwin/universal/dmg : Demo-1.2.dmg (38 o), signé par la clé {} (active)",
+            key_id("test-app")
+        ),
         format!(
             "Clés embarquées par cette version : {}, {}",
             key_id("test-app"),
@@ -311,7 +316,11 @@ fn publish_sends_the_signed_artifacts_then_publishes() {
         .iter()
         .find(|upload| upload.path.ends_with("/dmg"))
         .unwrap();
-    assert_eq!(dmg_upload.header("x-appsmarket-signature"), None);
+    let signature = fs::read_to_string(dir.join("Demo-1.2.dmg.sig")).unwrap();
+    assert_eq!(
+        dmg_upload.header("x-appsmarket-signature"),
+        Some(signature.trim())
+    );
     assert_eq!(
         dmg_upload.header("x-appsmarket-sha256"),
         Some(sha256(&dmg).as_str())
@@ -523,6 +532,7 @@ fn publish_resumes_where_it_stopped_after_a_cut_connection() {
     // Assez gros pour que la coupure tombe au milieu de l'envoi.
     let dmg = dir.join("Demo-2.0.0.dmg");
     fs::write(&dmg, vec![7u8; 4 * 1024 * 1024]).unwrap();
+    sign(home.path(), &dmg, "2.0.0", "test-app");
     server.state().cut_upload = Some(("darwin/aarch64/dmg".to_owned(), 1024 * 1024));
     let artifacts = ["--publish", path(&archive), path(&dmg)];
 
@@ -688,6 +698,7 @@ fn publish_shows_the_refusals_of_the_server_with_their_code() {
     // Le serveur annonce sa taille maximale : un fichier trop gros est refusé avant tout envoi.
     let big = dir.join("Demo-3.0.0.dmg");
     fs::write(&big, vec![1u8; 8 * 1024 * 1024]).unwrap();
+    sign(home.path(), &big, "3.0.0", "test-app");
     server.state().max_artifact_bytes = 1024 * 1024;
     let sent = server.state().uploads().len();
     let big_dmg = format!("darwin/universal/dmg={}", path(&big));
@@ -801,7 +812,10 @@ fn publish_needs_a_token_with_the_right_scope_for_the_app() {
 
 #[test]
 fn publish_finds_the_slots_of_tauri_bundles_from_their_names() {
-    let server = FakeServer::start(State::demo(None));
+    // L'app d'un éditeur, en attente : elle se publie, et l'outil dit ce qui manque pour la voir en ligne.
+    let mut state = State::demo(None);
+    state.apps.get_mut("test-app").unwrap().pending = true;
+    let server = FakeServer::start(state);
     let home = tempfile::tempdir().unwrap();
     assert!(
         login(home.path(), &server.url, "amk_essai_complet")
@@ -824,12 +838,48 @@ fn publish_finds_the_slots_of_tauri_bundles_from_their_names() {
         artifacts.push(path(&file).to_owned());
     }
     let extra: Vec<&str> = artifacts.iter().map(String::as_str).collect();
-    let output = publish(home.path(), "0.3.0", "beta", &extra);
+    // `tauri build` ne signe pas le dmg. Sans clé, l'outil le dit avant de contacter le serveur.
+    let requests = server.state().requests.len();
+    let refused = publish(home.path(), "0.3.0", "beta", &extra);
+    assert_eq!(refused.status.code(), Some(1), "{}", both(&refused));
+    assert!(
+        stderr(&refused).contains("aucune clé pour signer l'app test-app"),
+        "{}",
+        both(&refused)
+    );
+    assert_eq!(server.state().requests.len(), requests, "aucune requête");
+
+    // Avec la clé de l'app, il le signe, puis l'envoie comme les autres.
+    let send = || {
+        publish_with(
+            drakbase(home.path())
+                .env(
+                    "TAURI_SIGNING_PRIVATE_KEY",
+                    fixtures().join("keys/test-app.secret"),
+                )
+                .env("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", FIXTURE_PASSWORD),
+            "0.3.0",
+            "beta",
+            &extra,
+        )
+    };
+    let output = send();
     assert!(output.status.success(), "{}", both(&output));
+    assert!(
+        stdout(&output).contains("✓ Signature : ")
+            && stdout(&output).contains("Demo_0.3.0_aarch64.dmg.sig"),
+        "{}",
+        stdout(&output)
+    );
     assert!(
         stdout(&output).contains("✓ Version 0.3.0 publiée sur le canal bêta."),
         "{}",
         stdout(&output)
+    );
+    assert!(
+        both(&output).contains("! l'app test-app attend la confirmation d'un superadmin"),
+        "{}",
+        both(&output)
     );
     let state = server.state();
     let mut slots: Vec<String> = state.apps["test-app"].releases["0.3.0"]
@@ -1108,6 +1158,47 @@ fn help_is_in_french() {
 }
 
 #[test]
+fn publish_wants_a_complete_listing_for_a_stable_version_only() {
+    let mut state = State::demo(Some("fr.example.Demo"));
+    let app = state.apps.get_mut("test-app").unwrap();
+    app.description.clear();
+    let server = FakeServer::start(state);
+    let home = tempfile::tempdir().unwrap();
+    assert!(
+        login(home.path(), &server.url, "amk_essai_complet")
+            .status
+            .success()
+    );
+    let dir = dist(home.path());
+    let send = |version: &str, channel: &str, extra: &[&str]| {
+        let archive = demo_app(version).archive(&dir);
+        sign(home.path(), &archive, version, "test-app");
+        publish(
+            home.path(),
+            version,
+            channel,
+            &[extra, &[path(&archive)]].concat(),
+        )
+    };
+
+    let refused = send("2.0.0", "stable", &["--publish"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", both(&refused));
+    let problem = stderr(&refused);
+    assert!(
+        problem.contains("il manque une description à la page publique de l'app test-app\n"),
+        "{problem}"
+    );
+    assert!(problem.contains("drakbase listing test-app"), "{problem}");
+    assert!(server.state().uploads().is_empty(), "rien n'est parti");
+
+    // En brouillon ou pour les testeurs, elle peut attendre.
+    let draft = send("2.0.0", "stable", &[]);
+    assert!(draft.status.success(), "{}", both(&draft));
+    let beta = send("2.1.0-beta.1", "beta", &["--publish"]);
+    assert!(beta.status.success(), "{}", both(&beta));
+}
+
+#[test]
 fn publish_with_prune_removes_what_the_draft_should_no_longer_hold() {
     let server = FakeServer::start(State::demo(Some("fr.example.Demo")));
     let home = tempfile::tempdir().unwrap();
@@ -1121,6 +1212,7 @@ fn publish_with_prune_removes_what_the_draft_should_no_longer_hold() {
     sign(home.path(), &archive, "2.1.0", "test-app");
     let dmg = dir.join("Demo-2.1.0.dmg");
     fs::write(&dmg, vec![7u8; 1024]).unwrap();
+    sign(home.path(), &dmg, "2.1.0", "test-app");
 
     // Le DMG part avec l'archive, par erreur.
     let first = publish(
@@ -1202,8 +1294,8 @@ fn declare_next_key(state: &mut State) {
     });
 }
 
-/// Un fichier déjà dans le brouillon ne repart pas, sauf si sa signature a changé : signé de
-/// nouveau par une autre clé, il est renvoyé, et la version se publie avec la nouvelle signature.
+/// Un fichier déjà dans le brouillon ne repart pas, sauf si sa signature a changé : signés de
+/// nouveau par une autre clé, tous sont renvoyés, et la version se publie avec la nouvelle.
 #[test]
 fn a_resumed_draft_takes_the_new_signature_of_an_unchanged_file() {
     let mut state = State::demo(Some("fr.example.Demo"));
@@ -1235,6 +1327,7 @@ fn a_resumed_draft_takes_the_new_signature_of_an_unchanged_file() {
 
     // Le brouillon, signé par la clé suivante.
     sign(home.path(), &archive, "2.2.0", "other-app");
+    sign(home.path(), &dmg, "2.2.0", "other-app");
     let first = publish(
         home.path(),
         "2.2.0",
@@ -1254,8 +1347,10 @@ fn a_resumed_draft_takes_the_new_signature_of_an_unchanged_file() {
     );
     let next_signature = signature();
 
-    // Le même fichier, signé par la clé active : la même commande le renvoie, pas le dmg.
+    // Les mêmes fichiers, signés par la clé active : la même commande les renvoie. Le serveur
+    // n'accepte qu'une clé par version : ceux de l'ancienne quittent d'abord le brouillon.
     sign(home.path(), &archive, "2.2.0", "test-app");
+    sign(home.path(), &dmg, "2.2.0", "test-app");
     assert_ne!(signature(), next_signature);
     let second = publish(
         home.path(),
@@ -1271,7 +1366,8 @@ fn a_resumed_draft_takes_the_new_signature_of_an_unchanged_file() {
             "✓ darwin/aarch64/app : envoyé ({}), à la place de celui du brouillon",
             size(&archive)
         ),
-        "· darwin/aarch64/dmg : déjà sur le serveur, identique, pas renvoyé".to_owned(),
+        "· darwin/aarch64/dmg : retiré du brouillon, une autre clé le signait".to_owned(),
+        "✓ darwin/aarch64/dmg : envoyé (12 o), à la place de celui du brouillon".to_owned(),
         "✓ Version 2.2.0 publiée sur le canal stable.".to_owned(),
     ] {
         assert!(report.contains(&expected), "{expected}\n{report}");
@@ -1282,7 +1378,7 @@ fn a_resumed_draft_takes_the_new_signature_of_an_unchanged_file() {
     );
     let state = server.state();
     let uploads = state.uploads();
-    assert_eq!(uploads.len(), 3, "l'archive deux fois, le dmg une seule");
+    assert_eq!(uploads.len(), 4, "l'archive et le dmg, deux fois chacun");
     assert_eq!(
         uploads[2].header("x-appsmarket-signature"),
         Some(signature().trim())
@@ -1328,7 +1424,8 @@ fn publish_refuses_an_elf_that_is_not_an_executable_before_sending_it() {
 }
 
 /// Ce que le serveur contrôle encore à la publication, sur tous les artefacts du brouillon, ceux
-/// des envois précédents compris : une seule clé, encore active ou suivante, et la version signée.
+/// des envois précédents compris : tous signés, par une seule clé, encore active ou suivante, et
+/// pour cette version. L'état change entre l'envoi et la publication, que l'outil ne peut pas voir.
 #[test]
 fn the_server_refuses_to_publish_a_draft_whose_signatures_no_longer_fit() {
     let main = key_id("test-app");
@@ -1336,22 +1433,24 @@ fn the_server_refuses_to_publish_a_draft_whose_signatures_no_longer_fit() {
     let mut both_keys = [main.clone(), other.clone()];
     both_keys.sort();
     // Un artefact d'un autre emplacement, comme l'aurait laissé un envoi précédent.
-    let earlier = |signed_key_id: &str, signed_version: &str| FakeArtifact {
-        id: "01ESSAI0000000000000000000".to_owned(),
-        os: Os::Darwin,
-        arch: Arch::X86_64,
-        bundle_type: BundleType::App,
-        filename: "Demo-x86_64.app.tar.gz".to_owned(),
-        size: 4,
-        sha256: "ab".repeat(32),
-        signed_key_id: Some(signed_key_id.to_owned()),
-        signed_version: Some(signed_version.to_owned()),
-    };
-    fn draft(app: &mut ServerApp) -> &mut FakeRelease {
-        app.releases.get_mut("3.1.0").unwrap()
+    fn earlier(app: &mut ServerApp, signed: Option<(String, &str)>) {
+        let (key, version) = signed.unzip();
+        let draft = app.releases.get_mut("3.1.0").unwrap();
+        draft.artifacts.push(FakeArtifact {
+            id: "01ESSAI0000000000000000000".to_owned(),
+            os: Os::Darwin,
+            arch: Arch::X86_64,
+            bundle_type: BundleType::Dmg,
+            filename: "Demo-x86_64.dmg".to_owned(),
+            size: 4,
+            sha256: "ab".repeat(32),
+            signed_key_id: key,
+            signed_version: version.map(str::to_owned),
+        });
     }
-    type Change<'a> = Box<dyn Fn(&mut ServerApp) + 'a>;
-    let cases: Vec<(Change<'_>, String)> = vec![
+    type Change = Box<dyn FnOnce(&mut ServerApp) + Send>;
+    let (foreign, old) = (other.clone(), main.clone());
+    let cases: Vec<(Change, String)> = vec![
         (
             // La clé est retirée entre l'envoi et la publication.
             Box::new(|app| app.keys[0].status = "retired".to_owned()),
@@ -1367,21 +1466,27 @@ fn the_server_refuses_to_publish_a_draft_whose_signatures_no_longer_fit() {
             format!("la clé {main}, qui signe les artefacts, n'est ni active ni suivante"),
         ),
         (
-            Box::new(|app| draft(app).artifacts.push(earlier(&other, "3.1.0"))),
+            Box::new(move |app| earlier(app, Some((foreign, "3.1.0")))),
             format!(
                 "les artefacts sont signés par plusieurs clés ({}) : une seule est permise (conflict)",
                 both_keys.join(", ")
             ),
         ),
         (
-            Box::new(|app| draft(app).artifacts.push(earlier(&main, "3.0.9"))),
+            Box::new(move |app| earlier(app, Some((old, "3.0.9")))),
             "l'artefact 01ESSAI0000000000000000000 n'est pas signé pour la version 3.1.0 (conflict)"
                 .to_owned(),
+        ),
+        (
+            // Un dmg envoyé par un ancien outil, avant que le serveur exige sa signature.
+            Box::new(|app| earlier(app, None)),
+            "l'artefact 01ESSAI0000000000000000000 n'est pas signé : renvoie-le".to_owned(),
         ),
     ];
     for (change, expected) in cases {
         let mut state = State::demo(Some("fr.example.Demo"));
         declare_next_key(&mut state);
+        state.before_publish = Some(change);
         let server = FakeServer::start(state);
         let home = tempfile::tempdir().unwrap();
         assert!(
@@ -1389,18 +1494,14 @@ fn the_server_refuses_to_publish_a_draft_whose_signatures_no_longer_fit() {
                 .status
                 .success()
         );
-        let dir = dist(home.path());
-        let archive = demo_app("3.1.0").archive(&dir);
+        let archive = demo_app("3.1.0").archive(&dist(home.path()));
         sign(home.path(), &archive, "3.1.0", "test-app");
-        let sent = publish(home.path(), "3.1.0", "stable", &[path(&archive)]);
-        assert!(sent.status.success(), "{}", both(&sent));
-
-        change(server.state().apps.get_mut("test-app").unwrap());
-        // La publication, avec le dmg seul : l'archive du brouillon n'est pas relue par l'outil.
-        let dmg = dir.join("Demo-3.1.0.dmg");
-        fs::write(&dmg, "image disque").unwrap();
-        let dmg = format!("darwin/aarch64/dmg={}", path(&dmg));
-        let output = publish(home.path(), "3.1.0", "stable", &["--publish", &dmg]);
+        let output = publish(
+            home.path(),
+            "3.1.0",
+            "stable",
+            &["--publish", path(&archive)],
+        );
         assert_eq!(output.status.code(), Some(1), "{}", both(&output));
         for expected in [
             format!("publication de la version 3.1.0 : {expected}"),

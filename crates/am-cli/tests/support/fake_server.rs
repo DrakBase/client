@@ -36,7 +36,7 @@ use std::time::Duration;
 use am_protocol::elf::ELF_HEADER_LEN;
 use am_protocol::listing::{
     MAX_CAPTION_CHARS, MAX_DESCRIPTION_CHARS, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOTS,
-    SCREENSHOT_SIDES, png_dimensions,
+    SCREENSHOT_SIDES, missing_for_stable, png_dimensions,
 };
 use am_protocol::publish::{
     AppInfo, Artifact, Creator, Key, Latest, MAX_NOTES_CHARS, NewRelease, Release,
@@ -54,7 +54,7 @@ use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State as Shared}
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -127,6 +127,9 @@ fn lock(state: &SharedState) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Un changement de l'app, fait par le faux serveur au moment voulu.
+pub type AppChange = Box<dyn FnOnce(&mut FakeApp) + Send>;
+
 /// Tout ce que sait le faux serveur.
 pub struct State {
     pub url: String,
@@ -150,6 +153,8 @@ pub struct State {
     pub refuse_next_upload: Option<(u16, String, String)>,
     /// Le prochain envoi est refusé avec ce statut, ce code et ce message, une fois son corps lu.
     pub reject_next_upload: Option<(u16, String, String)>,
+    /// Change l'app visée entre les envois et la publication, une seule fois.
+    pub before_publish: Option<AppChange>,
     /// Écrit chaque requête et sa réponse sur la sortie d'erreur, pour les essais à la main.
     pub verbose: bool,
     /// Couches et configurations d'images, par app puis par empreinte.
@@ -172,7 +177,7 @@ pub struct FakeManifest {
 
 impl State {
     /// L'app `test-app` (« Test App », Swift), dont la clé active est la clé d'essai principale de
-    /// `fixtures/keys`, sans description ni capture, et trois jetons :
+    /// `fixtures/keys`, avec une fiche complète, et trois jetons :
     /// - `amk_essai_complet` : `releases:write`, `releases:publish` et `listing:write` ;
     /// - `amk_essai_ecriture` : `releases:write` seulement ;
     /// - `amk_essai_autre_app` : les deux portées, mais pour l'app `autre` seulement.
@@ -194,8 +199,9 @@ impl State {
                     status: "active".to_owned(),
                 }],
                 releases: BTreeMap::new(),
-                description: String::new(),
-                screenshots: Vec::new(),
+                description: "Une app d'essai.".to_owned(),
+                screenshots: vec![FakeScreenshot::sample()],
+                pending: false,
             },
         );
         let token = |secret: &str, name: &str, scopes: &[&str], app: Option<&str>| FakeToken {
@@ -233,6 +239,7 @@ impl State {
             cut_upload: None,
             refuse_next_upload: None,
             reject_next_upload: None,
+            before_publish: None,
             verbose: false,
             blobs: BTreeMap::new(),
             manifests: BTreeMap::new(),
@@ -241,7 +248,7 @@ impl State {
     }
 
     /// Ajoute une app de ce type (`swift`, `tauri`, `stack` ou `cli`), sans identifiant de bundle,
-    /// avec cette clé active.
+    /// avec cette clé active et une fiche complète.
     pub fn add_app(&mut self, slug: &str, name: &str, kind: &str, public_key: &str) {
         self.apps.insert(
             slug.to_owned(),
@@ -255,8 +262,9 @@ impl State {
                     status: "active".to_owned(),
                 }],
                 releases: BTreeMap::new(),
-                description: String::new(),
-                screenshots: Vec::new(),
+                description: "Une app d'essai.".to_owned(),
+                screenshots: vec![FakeScreenshot::sample()],
+                pending: false,
             },
         );
     }
@@ -307,6 +315,7 @@ impl State {
                 size: png.len() as u64,
                 sha256: hex::encode(Sha256::digest(png)),
                 caption: caption.to_owned(),
+                png: png.to_vec(),
             });
         id
     }
@@ -350,6 +359,8 @@ pub struct FakeApp {
     pub description: String,
     /// Captures de la fiche publique, dans l'ordre d'affichage.
     pub screenshots: Vec<FakeScreenshot>,
+    /// Ajoutée par un éditeur, pas encore confirmée par un superadmin.
+    pub pending: bool,
 }
 
 pub struct FakeScreenshot {
@@ -359,6 +370,22 @@ pub struct FakeScreenshot {
     pub size: u64,
     pub sha256: String,
     pub caption: String,
+    pub png: Vec<u8>,
+}
+
+impl FakeScreenshot {
+    /// Une capture quelconque : une version stable n'est pas publiée sans.
+    fn sample() -> Self {
+        Self {
+            id: "01CAPTURE".to_owned(),
+            width: 1280,
+            height: 800,
+            size: 1000,
+            sha256: "ab".repeat(32),
+            caption: String::new(),
+            png: Vec::new(),
+        }
+    }
 }
 
 pub struct FakeKey {
@@ -450,7 +477,9 @@ fn router(state: SharedState) -> Router {
         )
         .route(
             "/api/v1/publish/apps/{app}/screenshots/{id}",
-            patch(set_caption).delete(delete_screenshot),
+            get(screenshot_image)
+                .patch(set_caption)
+                .delete(delete_screenshot),
         )
         .route("/api/v1/publish/apps/{app}/releases", post(create_release))
         .route(
@@ -692,6 +721,7 @@ fn app_json(app: &FakeApp, base: &str) -> AppInfo {
             stable: latest(Channel::Stable),
             beta: latest(Channel::Beta),
         },
+        pending: app.pending,
     }
 }
 
@@ -819,6 +849,7 @@ async fn add_screenshot(
         size: png.len() as u64,
         sha256,
         caption: String::new(),
+        png,
     });
     let created = screenshot_json(app, &app.screenshots[app.screenshots.len() - 1], &base);
     (StatusCode::CREATED, Json(created)).into_response()
@@ -858,6 +889,33 @@ fn expect_screenshot(state: &State, headers: &HeaderMap, slug: &str) -> Result<(
         ));
     }
     Ok(())
+}
+
+/// `GET …/screenshots/{id}` : l'image, avec n'importe quelle portée.
+async fn screenshot_image(
+    Shared(state): Shared<SharedState>,
+    UrlPath((slug, id)): UrlPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let state = lock(&state);
+    if let Err(refusal) = authorize(&state, &headers, None, Some(&slug)) {
+        return refusal.into_response();
+    }
+    let Some(app) = state.apps.get(&slug) else {
+        return unknown_app(&slug);
+    };
+    match app
+        .screenshots
+        .iter()
+        .find(|screenshot| screenshot.id == id)
+    {
+        Some(screenshot) => (
+            [(header::CONTENT_TYPE, "image/png")],
+            screenshot.png.clone(),
+        )
+            .into_response(),
+        None => error(StatusCode::NOT_FOUND, "not_found", "capture inconnue"),
+    }
 }
 
 /// `PATCH …/screenshots/{id}` `{caption}`.
@@ -1148,9 +1206,14 @@ async fn publish_release(
         Err(refusal) => return refusal.into_response(),
     };
     let base = state.url.clone();
+    let change = state.before_publish.take();
     let Some(app) = state.apps.get_mut(&slug) else {
         return unknown_app(&slug);
     };
+    if let Some(change) = change {
+        change(app);
+    }
+    let missing = missing_for_stable(&app.description, app.screenshots.len());
     let FakeApp { keys, releases, .. } = app;
     let Some(release) = releases.get_mut(&version.to_string()) else {
         return unknown_release(&version).into_response();
@@ -1168,13 +1231,20 @@ async fn publish_release(
     if let Err(problem) = check_publishable(keys, release) {
         return conflict(problem);
     }
+    if release.channel == Channel::Stable
+        && let Some(missing) = missing
+    {
+        return conflict(format!(
+            "il manque {missing} à la page publique de l'app : complète-la pour publier une version stable, ou publie en bêta"
+        ));
+    }
     release.status = "published".to_owned();
     release.published_at = Some("2026-10-25T12:30:00Z".to_owned());
     Json(release_json(release, &base)).into_response()
 }
 
 /// Les contrôles de la publication, ceux du serveur (`check_publishable`) : au moins un artefact
-/// de mise à jour, une seule clé, active ou suivante, et la version signée partout égale à la
+/// de mise à jour, tous signés, une seule clé, active ou suivante, et la version signée partout égale à la
 /// version. Rend le message du refus.
 fn check_publishable(keys: &[FakeKey], release: &FakeRelease) -> Result<(), String> {
     if !release
@@ -1186,6 +1256,16 @@ fn check_publishable(keys: &[FakeKey], release: &FakeRelease) -> Result<(), Stri
             "aucun artefact de mise à jour : envoie au moins une archive (le dmg ne sert qu'à la première installation)"
                 .to_owned(),
         );
+    }
+    if let Some(artifact) = release
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.signed_key_id.is_none())
+    {
+        return Err(format!(
+            "l'artefact {} n'est pas signé : renvoie-le avec un outil à jour, qui signe aussi les dmg",
+            artifact.id
+        ));
     }
     let signing: BTreeSet<&str> = release
         .artifacts
@@ -1208,11 +1288,12 @@ fn check_publishable(keys: &[FakeKey], release: &FakeRelease) -> Result<(), Stri
             ));
         }
     }
-    // Un artefact signé l'est par une clé : `signed_key_id` tient lieu de sa signature.
     let expected = release.version.to_string();
-    if let Some(artifact) = release.artifacts.iter().find(|artifact| {
-        artifact.signed_key_id.is_some() && artifact.signed_version.as_deref() != Some(&expected)
-    }) {
+    if let Some(artifact) = release
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.signed_version.as_deref() != Some(&expected))
+    {
         return Err(format!(
             "l'artefact {} n'est pas signé pour la version {expected}",
             artifact.id
@@ -1266,7 +1347,7 @@ struct Expected {
     bundle_type: BundleType,
     filename: String,
     length: u64,
-    signature: Option<(Signature, PublicKey)>,
+    signature: (Signature, PublicKey),
     sha256: Option<String>,
     cut_after: Option<u64>,
     reject: Option<(u16, String, String)>,
@@ -1307,18 +1388,16 @@ async fn upload(
     };
 
     let mut hasher = Sha256::new();
-    let mut verifier = match &expected.signature {
-        Some((signature, key)) => match key.verify_stream(signature) {
-            Ok(verifier) => Some(verifier),
-            Err(problem) => {
-                return error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "signature_invalid",
-                    format!("signature refusée : {problem}"),
-                );
-            }
-        },
-        None => None,
+    let (signature, key) = &expected.signature;
+    let mut verifier = match key.verify_stream(signature) {
+        Ok(verifier) => verifier,
+        Err(problem) => {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "signature_invalid",
+                format!("signature refusée : {problem}"),
+            );
+        }
     };
     let mut received = 0u64;
     // Une archive de stack est lue en entier ; d'un exécutable, il suffit de l'en-tête.
@@ -1348,9 +1427,7 @@ async fn upload(
             std::panic::resume_unwind(Box::new("coupure simulée"));
         }
         hasher.update(&chunk);
-        if let Some(verifier) = verifier.as_mut() {
-            verifier.update(&chunk);
-        }
+        verifier.update(&chunk);
     }
     if received != expected.length {
         return error(
@@ -1369,24 +1446,21 @@ async fn upload(
             "le SHA-256 annoncé n'est pas celui du fichier reçu",
         );
     }
-    let mut signed_key_id = None;
-    if let Some(verifier) = verifier {
-        let Ok(verified) = verifier.finalize() else {
-            return error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "signature_invalid",
-                "signature invalide pour ce fichier",
-            );
-        };
-        if verified.require_version(&expected.version).is_err() {
-            return error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "signature_invalid",
-                format!("la version signée n'est pas {}", expected.version),
-            );
-        }
-        signed_key_id = Some(verified.key_id.to_hex());
+    let Ok(verified) = verifier.finalize() else {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "signature_invalid",
+            "signature invalide pour ce fichier",
+        );
+    };
+    if verified.require_version(&expected.version).is_err() {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "signature_invalid",
+            format!("la version signée n'est pas {}", expected.version),
+        );
     }
+    let signed_key_id = Some(verified.key_id.to_hex());
     if let Some((status, code, message)) = expected.reject {
         return error(StatusCode::from_u16(status).unwrap(), &code, message);
     }
@@ -1552,10 +1626,9 @@ fn expect_upload(
         return Err(bad("X-AppsMarket-Filename obligatoire".to_owned()));
     };
     let filename = am_protocol::sanitize_filename(&filename);
-    let signature = match (text(HEADER_SIGNATURE), bundle_type) {
-        (None, BundleType::Dmg) => None,
-        (None, _) => return Err(bad("X-AppsMarket-Signature obligatoire".to_owned())),
-        (Some(signature_text), _) => {
+    let signature = match text(HEADER_SIGNATURE) {
+        None => return Err(bad("X-AppsMarket-Signature obligatoire".to_owned())),
+        Some(signature_text) => {
             let invalid = |message: String| {
                 refuse(
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -1591,7 +1664,7 @@ fn expect_upload(
                     "les artefacts de cette version sont signés par la clé {other}"
                 )));
             }
-            Some((signature, PublicKey::from_tauri(&key.public_key).unwrap()))
+            (signature, PublicKey::from_tauri(&key.public_key).unwrap())
         }
     };
     let slot = format!("{os}/{arch}/{bundle_type}");

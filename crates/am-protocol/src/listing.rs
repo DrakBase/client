@@ -14,6 +14,17 @@ pub const SCREENSHOT_SIDES: RangeInclusive<u32> = 320..=8192;
 /// Longueur maximale de la légende d'une capture, en caractères.
 pub const MAX_CAPTION_CHARS: usize = 200;
 
+/// Ce qui manque à la fiche d'une app pour qu'une version stable se publie : il lui faut une description et une
+/// capture d'écran. `None` : rien. Une bêta se publie sans.
+pub fn missing_for_stable(description: &str, screenshots: usize) -> Option<&'static str> {
+    match (description.trim().is_empty(), screenshots == 0) {
+        (false, false) => None,
+        (true, false) => Some("une description"),
+        (false, true) => Some("au moins une capture d'écran"),
+        (true, true) => Some("une description et au moins une capture d'écran"),
+    }
+}
+
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Le bloc `IHDR` entier : longueur (4 octets), type (4), données (13) et CRC (4).
 const IHDR_CHUNK_LEN: usize = 25;
@@ -79,6 +90,20 @@ mod tests {
         let mut other = png;
         other[12..16].copy_from_slice(b"IDAT");
         assert_eq!(png_dimensions(&other), None);
+    }
+
+    #[test]
+    fn a_stable_version_needs_a_description_and_a_screenshot() {
+        assert_eq!(missing_for_stable("Lit des flux.", 1), None);
+        assert_eq!(missing_for_stable(" \n", 2), Some("une description"));
+        assert_eq!(
+            missing_for_stable("Lit des flux.", 0),
+            Some("au moins une capture d'écran")
+        );
+        assert_eq!(
+            missing_for_stable("", 0),
+            Some("une description et au moins une capture d'écran")
+        );
     }
 
     #[test]

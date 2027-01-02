@@ -22,7 +22,7 @@ use crate::home::{AppSlug, Home, HomeArgs};
 use crate::macos;
 use crate::pack::{self, Bundle};
 use crate::publish::{self, Request, Session};
-use crate::sign;
+use crate::sign::Signer;
 use crate::stack;
 
 #[derive(clap::Args)]
@@ -226,20 +226,16 @@ pub fn release(
     if let Some((dmg, size)) = dmg_size {
         session.check_size(dmg, size)?;
     }
-    let signed = sign::sign_file(
-        &outputs.archive,
-        options.app,
-        version,
-        options.key,
+    let signer = Signer {
         home,
         secrets,
-    )?;
-    say!(
-        "✓ Signature : {}, clé {}",
-        signed.sig_path.display(),
-        sign::describe_key(&signed, options.app)
-    );
-    sign::warn_if_foreign(&signed, options.app, home);
+        key: options.key,
+    };
+    let files: Vec<&Path> = std::iter::once(&outputs.archive)
+        .chain(&outputs.dmg)
+        .map(PathBuf::as_path)
+        .collect();
+    signer.sign(&files, options.app, version)?;
 
     let mut designations = vec![Designation::at(
         Slot::new(Os::Darwin, arch, BundleType::App)?,
@@ -251,13 +247,15 @@ pub fn release(
             dmg.clone(),
         ));
     }
-    let artifacts = artifact::prepare(&designations, options.app, version)?;
+    let artifacts = artifact::prepare(&designations, options.app, version, &signer)?;
     session.deliver(&request, &artifacts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::sign;
 
     use crate::credentials::{Credentials, ServerUrl, Token};
     use crate::fake_server::{FakeServer, State};
@@ -348,6 +346,13 @@ mod tests {
         assert!(archive.exists());
         assert!(output.join("Demo-1.4.0.app.tar.gz.sig").exists());
         assert!(output.join("Demo-1.4.0.dmg").exists());
+        assert!(output.join("Demo-1.4.0.dmg.sig").exists());
+        assert!(
+            published
+                .artifacts
+                .iter()
+                .all(|artifact| artifact.signed_version.as_deref() == Some("1.4.0"))
+        );
         let uploaded = published
             .artifacts
             .iter()

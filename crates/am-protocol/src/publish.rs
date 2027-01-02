@@ -106,6 +106,10 @@ pub struct AppInfo {
     pub screenshots: Vec<Screenshot>,
     pub keys: Vec<Key>,
     pub latest: Latest,
+    /// Ajoutée par un éditeur, et pas encore confirmée par un superadmin : rien n'en est visible en
+    /// ligne, pas même ses versions publiées. Un serveur 0.7.0 ou plus ancien n'envoie pas ce champ.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// Plus hautes versions publiées de chaque canal.
@@ -302,7 +306,8 @@ mod tests {
                 "key_id": "7187B435F3714F09", "public_key": "dW50cnVzdGVk", "status": "active",
                 "created_at": "2026-10-24T13:05:00Z"
             }],
-            "latest": { "stable": "1.2.0", "beta": null }
+            "latest": { "stable": "1.2.0", "beta": null },
+            "pending": true
         }));
         assert_eq!(app.kind, AppKind::Stack);
         assert_eq!(app.keys[0].status, KeyStatus::Active);
@@ -317,6 +322,8 @@ mod tests {
         });
         let bare: AppInfo = serde_json::from_value(bare).unwrap();
         assert_eq!((bare.bundle_id, bare.latest.stable), (None, None));
+        // Un serveur qui ne connaît pas l'attente ne montre que des apps confirmées.
+        assert!(!bare.pending);
     }
 
     #[test]

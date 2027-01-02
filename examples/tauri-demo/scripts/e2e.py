@@ -547,6 +547,13 @@ class Essai:
         env = tool_env(APPSMARKET_CREDENTIALS="file", APPSMARKET_HOME=self.work / "cli-home")
         return run([CLI_BIN, *args], env=env, stdin=stdin, capture=capture)
 
+    def complete_listing(self):
+        """Une version stable n'est publiée que si la page de l'app a une description et une capture."""
+        description = self.work / "description.txt"
+        description.write_text("Une app d'exemple, qui se met à jour seule.\n")
+        capture = REPO / "web/mock/screenshots/kiosque-1.png"
+        self.cli("listing", APP["slug"], "--description", description, "--screenshot", capture)
+
     def publish(self, version, channel):
         notes = self.work / f"notes-{version}.md"
         notes.write_text(f"- Démo Tauri {version}, canal {channel}\n- Essai de bout en bout\n")
@@ -746,6 +753,7 @@ class Essai:
         checks.ok(True, "superadmin, TOTP, mode sudo, app, clé et jeton créés par l'API")
         self.publish_api = admin.PublishApi(self.server.url, token["token"])
         self.cli("login", "--server", self.server.url, "--token-stdin", stdin=token["token"] + "\n")
+        self.complete_listing()
         self.publish("0.1.0", "stable")
         self.publish("0.1.1", "stable")
         latest = self.publish_api.app(APP["slug"])["latest"]

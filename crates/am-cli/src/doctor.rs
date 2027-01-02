@@ -1501,6 +1501,9 @@ fn check_server(
         }
     };
     report.ok(format!("app « {} » sur le serveur", info.name));
+    if info.pending {
+        report.note("en attente : rien n'en est visible en ligne tant qu'un superadmin ne l'a pas confirmée, sur la page de l'app dans l'administration");
+    }
     if let Some(local) = facts.kind
         && local != info.kind
     {
@@ -1517,6 +1520,9 @@ fn check_server(
         (Some(local), Some(remote)) if local != remote => report.fail(
             format!("identifiant de bundle {local}, alors que le serveur attend {remote}"),
             Some("le serveur refuserait les archives : corrige l'un ou l'autre"),
+        ),
+        (Some(_), None) if info.pending => report.note(
+            "pas encore d'identifiant de bundle sur le serveur : la première version envoyée le donnera",
         ),
         (Some(_), None) => report.warn(
             "le serveur n'a pas d'identifiant de bundle pour cette app : il ne contrôlera pas celui des archives",

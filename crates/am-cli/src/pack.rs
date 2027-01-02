@@ -52,7 +52,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
     say!("Certificat  : {authority}");
     say!();
 
-    let removed_signature = package(&bundle, &outputs, args.force)?;
+    let removed_signatures = package(&bundle, &outputs, args.force)?;
     say!(
         "✓ Archive : {} ({})",
         outputs.archive.display(),
@@ -62,7 +62,7 @@ pub fn run(args: Args) -> Result<ExitCode> {
         "  extraite par /usr/bin/tar : un seul dossier {}, signature de code toujours valide",
         bundle.dir_name()
     );
-    if let Some(signature) = removed_signature {
+    for signature in removed_signatures {
         say!(
             "  ancienne signature supprimée, elle ne correspondait plus : {}",
             signature.display()
@@ -257,9 +257,9 @@ fn verify_code_signature(bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Écrit l'archive, la contrôle, puis crée le DMG si demandé. Rend le chemin de l'ancienne
-/// signature de l'archive, si elle a dû être supprimée.
-pub(crate) fn package(bundle: &Bundle, outputs: &Outputs, force: bool) -> Result<Option<PathBuf>> {
+/// Écrit l'archive, la contrôle, puis crée le DMG si demandé. Rend le chemin de leurs anciennes
+/// signatures, qui ne leur correspondent plus et sont supprimées.
+pub(crate) fn package(bundle: &Bundle, outputs: &Outputs, force: bool) -> Result<Vec<PathBuf>> {
     let top = bundle.dir_name();
     let work = files::work_dir_beside(&outputs.archive)?;
     let archive = work.path().join("archive.app.tar.gz");
@@ -271,24 +271,27 @@ pub(crate) fn package(bundle: &Bundle, outputs: &Outputs, force: bool) -> Result
     check_archive(&archive, &top, staging.path())?;
     files::move_into_place(&archive, &outputs.archive, force)?;
 
-    // Une signature laissée à côté ne correspond plus à la nouvelle archive.
-    let stale = files::with_suffix(&outputs.archive, ".sig");
-    let removed = match fs::remove_file(&stale) {
-        Ok(()) => Some(stale),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(error).with_context(|| format!("suppression de {}", stale.display()));
-        }
-    };
-
+    let mut removed = Vec::new();
+    removed.extend(remove_signature(&outputs.archive)?);
     if let Some(dmg) = &outputs.dmg {
         // Le DMG reprend le bundle extrait de l'archive : exactement ce que reçoit une mise à jour.
         let work = files::work_dir_beside(dmg)?;
         let image = work.path().join("image.dmg");
         create_dmg(staging.path(), &bundle.name, &image)?;
         files::move_into_place(&image, dmg, force)?;
+        removed.extend(remove_signature(dmg)?);
     }
     Ok(removed)
+}
+
+/// Supprime la signature laissée à côté d'un fichier remplacé ; rend son chemin s'il y en avait une.
+fn remove_signature(file: &Path) -> Result<Option<PathBuf>> {
+    let stale = files::with_suffix(file, ".sig");
+    match fs::remove_file(&stale) {
+        Ok(()) => Ok(Some(stale)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("suppression de {}", stale.display())),
+    }
 }
 
 /// Écrit l'archive gzip de `bundle`, sous le seul dossier `top`.
@@ -630,7 +633,7 @@ pub(crate) mod tests {
         let outputs = Outputs::new(&bundle, &out, true, false).unwrap();
         assert_eq!(outputs.archive, out.join("Demo-2.1.0.app.tar.gz"));
         assert_eq!(outputs.dmg.as_deref(), Some(&*out.join("Demo-2.1.0.dmg")));
-        assert_eq!(package(&bundle, &outputs, false).unwrap(), None);
+        assert!(package(&bundle, &outputs, false).unwrap().is_empty());
 
         // Rien ne traîne dans le dossier de sortie.
         let mut produced: Vec<_> = fs::read_dir(&out)
@@ -665,16 +668,16 @@ pub(crate) mod tests {
         verify_code_signature(&mounted.0.join("Demo.app")).unwrap();
         drop(mounted);
 
-        // Une seconde fois : refusé sans --force ; avec, remplacé, et l'ancienne signature retirée.
+        // Une seconde fois : refusé sans --force ; avec, remplacé, et les anciennes signatures
+        // retirées.
         assert!(Outputs::new(&bundle, &out, true, false).is_err());
-        let stale = out.join("Demo-2.1.0.app.tar.gz.sig");
-        fs::write(&stale, "ancienne").unwrap();
-        let outputs = Outputs::new(&bundle, &out, false, true).unwrap();
-        assert_eq!(
-            package(&bundle, &outputs, true).unwrap(),
-            Some(stale.clone())
-        );
-        assert!(!stale.exists());
+        let stale = ["Demo-2.1.0.app.tar.gz.sig", "Demo-2.1.0.dmg.sig"].map(|name| out.join(name));
+        for signature in &stale {
+            fs::write(signature, "ancienne").unwrap();
+        }
+        let outputs = Outputs::new(&bundle, &out, true, true).unwrap();
+        assert_eq!(package(&bundle, &outputs, true).unwrap(), stale);
+        assert!(stale.iter().all(|signature| !signature.exists()));
     }
 
     #[test]

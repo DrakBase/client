@@ -36,7 +36,7 @@ La dernière section, « Stacks Docker », décrit les apps de type `stack` (sta
 | `artifact_invalid` | 422 | contenu incohérent (identifiant, version, arch, type de fichier, SHA-256) |
 | `rate_limited` | 429 | trop de tentatives, par IP ou par email, ou compte verrouillé après 10 échecs de suite ; `Retry-After` donne l'attente en secondes |
 | `internal` | 500 | erreur du serveur, détaillée seulement dans ses journaux |
-| `unavailable` | 503 | serveur pas prêt, par exemple base indisponible, ou service non réglé (TOTP sans clé maître, e-mails) |
+| `unavailable` | 503 | serveur pas prêt, par exemple base indisponible, ou service non réglé (TOTP sans clé maître, e-mails) ; aussi, avec `Retry-After`, trop de mots de passe en cours de vérification |
 
 ## Sécurité des routes d'administration
 
@@ -74,7 +74,7 @@ Token       { id, name, prefix, scopes: ["releases:write"|"releases:publish"|"li
 Key         { key_id: "<16 hex>", public_key: "<format Tauri>", status: "active"|"next"|"retired", created_at }
 App         { slug, name, description, kind: "swift"|"tauri", bundle_id?, listed,
               default_windows_bundle?: "nsis"|"msi", default_linux_bundle?: "appimage"|"deb"|"rpm",
-              icon_url?, screenshots: [Screenshot], created_at, archived_at?, keys: [Key],
+              icon_url?, screenshots: [Screenshot], created_at, archived_at?, pending_since?, keys: [Key],
               members: [{ id, name, email }] }
 Screenshot  { id: "<ULID>", url, width, height, size, sha256, caption, created_at }
 Release     { version, channel: "stable"|"beta", status: "draft"|"published"|"yanked", notes_md,
@@ -85,6 +85,7 @@ Artifact    { id: "<ULID>", os, arch, bundle_type, filename, size, sha256, signe
 ```
 
 - `members` n'est renvoyé qu'aux superadmins.
+- `App.pending_since` : date de l'ajout par un éditeur, tant qu'un superadmin ne l'a pas confirmée ; voir « App en attente ».
 - `App.icon_url` désigne `GET /api/admin/apps/{app}/icon`, qui sert l'icône que l'app soit listée, cachée ou archivée.
 - `App.screenshots` est dans l'ordre d'affichage. `Screenshot.url` désigne `GET /api/admin/apps/{app}/screenshots/{id}`, qui sert l'image dans les mêmes conditions que l'icône.
 
@@ -102,6 +103,8 @@ Artifact    { id: "<ULID>", os, arch, bundle_type, filename, size, sha256, signe
 
 - **Mot de passe** : 12 à 128 caractères. Le jeton de session change à la connexion, après la 2FA et au changement de mot de passe.
 - **Limites de connexion, 2FA, sudo, session ouverte par un jeton, changement de mot de passe, mot de passe oublié et activation du TOTP** : 20 tentatives par minute et par IP, 5 par minute et par email ; au-delà, 429 `rate_limited`.
+  - Une adresse IPv6 compte pour son /64, et un /48 entier a 100 tentatives par minute : un seul abonné tient souvent des centaines de /64.
+  - Un cœur du serveur reste libre pendant les vérifications de mots de passe, et 32 au plus attendent leur tour : la suivante reçoit 503 `unavailable`, avec `Retry-After`.
 - **Verrouillage** : 15 minutes après 10 échecs de suite (mot de passe ou code, à la connexion, au sudo, avec un jeton, au changement de mot de passe ou à l'activation du TOTP), réponse 429 `rate_limited`, avec `Retry-After`.
   - Deux échecs sont « de suite » quand moins de 15 minutes les séparent. Un échec qui suit le précédent de 15 minutes ou plus recommence le compte à 1.
   - Un mot de passe accepté ne remet le compteur d'échecs à zéro que s'il ne reste pas de code à saisir. Sinon, c'est le code accepté qui le fait : des codes faux répétés d'une connexion à l'autre finissent par verrouiller le compte.
@@ -160,7 +163,8 @@ Artifact    { id: "<ULID>", os, arch, bundle_type, filename, size, sha256, signe
 | Route | Qui | Réponse |
 |---|---|---|
 | `GET /api/admin/apps` | un superadmin voit toutes les apps, archivées comprises (`archived_at` renseigné) ; un éditeur ne voit que ses apps non archivées | `[App]` |
-| `POST /api/admin/apps` `{slug, name, kind, bundle_id?, description?}` | superadmin | 201 `App` |
+| `POST /api/admin/apps` `{slug, name, kind, bundle_id?, description?}` | tout compte ; celle d'un éditeur est en attente, et il en est membre | 201 `App` |
+| `POST /api/admin/apps/{app}/confirm` `{key_id}` | superadmin, sudo ; voir « App en attente » | `App` |
 | `GET /api/admin/apps/{app}` | membres et superadmins | `App` |
 | `PATCH /api/admin/apps/{app}` | éditeur : `name`, `description`, `listed`, types par défaut ; superadmin : tout, dont `bundle_id` | `App` |
 | `GET /api/admin/apps/{app}/icon` | membres et superadmins | `image/png` ; 404 sans icône |
@@ -174,12 +178,24 @@ Artifact    { id: "<ULID>", os, arch, bundle_type, filename, size, sha256, signe
 | `DELETE /api/admin/apps/{app}` | superadmin, sudo ; archive l'app, sans rien effacer | 204 |
 | `POST /api/admin/apps/{app}/unarchive` | superadmin, sudo | `App` |
 | `PUT /api/admin/apps/{app}/members` `{user_ids}` | superadmin, sudo | `App` |
-| `POST /api/admin/apps/{app}/keys` `{public_key, status: "active"\|"next"}` | superadmin, sudo | 201 `Key` |
+| `POST /api/admin/apps/{app}/keys` `{public_key, status: "active"\|"next"}` | superadmin, sudo ; un éditeur, en sudo, pour la première clé d'une app en attente, `active` | 201 `Key` |
 | `PATCH /api/admin/apps/{app}/keys/{key_id}` `{status}` | superadmin, sudo | `Key` |
 
 - Le slug d'une app est immuable.
 - « éditeur » veut dire un éditeur de l'app ou un superadmin.
 - **Icône** : PNG seulement, 512 Kio au plus. Sa signature et son en-tête `IHDR` sont contrôlés comme ceux d'une capture d'écran, sans limite de dimensions. Les erreurs sont celles des captures : 415, 400 et 413.
+
+### App en attente
+
+Un éditeur ajoute une app sans attendre personne, mais elle n'est pas visible en ligne tant qu'un superadmin ne l'a pas confirmée.
+
+- **En ligne, elle n'existe pas** : le catalogue, son icône, ses captures, la recherche de mise à jour, les téléchargements et le registre des stacks répondent comme pour une app inconnue, versions publiées comprises. Rien n'en est compté dans les statistiques.
+- **Pour ses éditeurs**, elle est comme les autres : fiche, captures, versions, publication, par l'administration comme par un jeton. Une session qui voit l'app en télécharge les artefacts, sans cache partagé.
+- **Sa clé** : l'éditeur en déclare une seule, la première, `active`. Une autre, ou un changement de statut, revient à un superadmin (403 `forbidden`). Une clé déjà celle d'une autre app est refusée (409 `conflict`), sans dire à un éditeur laquelle.
+- **Son identifiant de bundle** : s'il manque, sa première archive macOS le donne, et l'entrée `artifact.upload` du journal le porte. Le superadmin le lit donc avant de confirmer. Une app confirmée sans lui refuse les archives macOS (409 `conflict`) jusqu'à ce qu'un superadmin le renseigne.
+- **Confirmation** : `key_id` est la clé active que le superadmin a sous les yeux, à comparer avec celle du développeur. Si une autre l'a remplacée, ou si l'app n'en a pas encore, 409 `conflict`, et rien ne change. Sinon l'app est en ligne aussitôt, avec ses versions déjà publiées. Une app déjà confirmée est rendue telle quelle.
+- **Refus** : un superadmin archive l'app. Désarchivée, elle est de nouveau en attente.
+- **Une app créée par un superadmin** n'attend rien.
 
 ### Captures d'écran
 
@@ -203,8 +219,8 @@ Toutes ces routes sont réservées aux éditeurs de l'app et aux superadmins.
 | `GET /api/admin/apps/{app}/releases` | toutes les versions, quel que soit leur état, de la plus haute à la plus basse | `[Release]` |
 | `POST /api/admin/apps/{app}/releases` `{version, channel?, notes_md?, trusted_key_ids?}` | version canonique, sans `+build` ; sans `channel`, le canal `stable` ; sans `notes_md`, des notes vides | 201 `Release` (brouillon) |
 | `GET /api/admin/apps/{app}/releases/{version}` | — | `Release` |
-| `PATCH /api/admin/apps/{app}/releases/{version}` `{notes_md?, channel?, trusted_key_ids?}` | `trusted_key_ids` seulement en brouillon | `Release` |
-| `POST …/releases/{version}/publish` | au moins un artefact de mise à jour | `Release` |
+| `PATCH /api/admin/apps/{app}/releases/{version}` `{notes_md?, channel?, trusted_key_ids?}` | `trusted_key_ids` seulement en brouillon ; page publique complète pour passer en stable une version qui n'est plus un brouillon | `Release` |
+| `POST …/releases/{version}/publish` | au moins un artefact de mise à jour ; page publique complète pour une version stable | `Release` |
 | `POST …/releases/{version}/yank` `{reason?}` | version publiée | `Release` |
 | `POST …/releases/{version}/unyank` | version retirée | `Release` |
 | `DELETE …/releases/{version}` | brouillon (éditeur) ou version retirée (superadmin) | 204 |
@@ -212,6 +228,10 @@ Toutes ces routes sont réservées aux éditeurs de l'app et aux superadmins.
 | `DELETE /api/admin/apps/{app}/artifacts/{artifact_id}` | brouillon, sauf pour un superadmin | 204 |
 
 - **Création** : `channel`, `notes_md` et `trusted_key_ids` sont facultatifs, et `null` vaut absent. Une version qui existe déjà, brouillon compris, donne 409 `conflict`, sans rien changer.
+- **Page publique complète** : une version stable met l'app devant tout le monde. Il faut une description et au moins une capture d'écran, sinon 409 `conflict`, dont le message dit ce qui manque.
+  - Le contrôle a lieu à la publication, et au passage en stable d'une version publiée ou retirée. Une bêta et un brouillon s'en passent.
+  - Il vaut pour tous les types d'app, et pour une app en attente : le superadmin qui la valide voit une page finie.
+  - Remettre en ligne une version retirée (`unyank`) ne le refait pas : elle a déjà été publiée.
 - **Passer une bêta en stable** : `PATCH` avec `{channel: "stable"}`. Le canal ne fait pas partie de la signature.
 - **`trusted_key_ids`** : les clés que ce build embarque, en 16 caractères hexadécimaux (casse indifférente, doublons retirés).
   - Une clé inconnue du serveur est acceptée, par exemple la clé de secours d'une app Swift.
@@ -242,13 +262,14 @@ Toutes ces routes sont réservées aux éditeurs de l'app et aux superadmins.
 | connexion | `auth.login`, `auth.login_failed`, `auth.locked`, `auth.mfa`, `auth.mfa_failed`, `auth.reauth`, `auth.reauth_failed`, `auth.forgot`, `auth.setup`, `auth.logout` |
 | mon compte | `me.password`, `me.password_failed`, `me.recovery_codes`, `me.totp_enabled`, `me.totp_failed`, `me.totp_disabled` |
 | utilisateurs | `user.invite`, `user.reset_link`, `user.update`, `user.delete`, `user.reset_totp`, `user.create`, `user.set_password` |
-| apps et clés | `app.create`, `app.update`, `app.icon`, `app.screenshot`, `app.members`, `app.archive`, `app.unarchive`, `key.add`, `key.update` |
+| apps et clés | `app.create`, `app.update`, `app.icon`, `app.screenshot`, `app.members`, `app.confirm`, `app.archive`, `app.unarchive`, `key.add`, `key.update` |
 | versions | `release.create`, `release.update`, `release.publish`, `release.yank`, `release.unyank`, `release.delete`, `artifact.upload`, `artifact.delete`, `manifest.upload` |
 | jetons et réglages | `token.create`, `token.revoke`, `settings.update` |
 
 - `user.invite` : compte créé dans l'administration, avec son lien d'invitation. `user.reset_link` : lien de réinitialisation créé.
 - `manifest.upload` : manifeste ou index d'image d'une stack Docker envoyé (section « Stacks Docker ») ; `details` : `{digest, media_type, platform?}`.
 - `app.screenshot` : capture ajoutée, retirée, légendée ou déplacée ; `details` dit laquelle et quoi (`{op: "add"|"delete"|"caption"|"order", id?}`). La description passe par `app.update`.
+- `app.create` : `details.pending` vaut `true` pour une app en attente. `app.confirm` : `details` : `{key_id}`, la clé confirmée.
 - `user.create` et `user.set_password` ne viennent que des commandes du serveur (`create-superadmin`, `set-password`), comme `user.reset_totp` quand `reset-totp` le lance. Leur auteur est alors `cli`.
 - `me.totp_failed` : code faux à `/me/totp/confirm` ; `details` : `{attempt}`, le rang du code faux pour ce secret (au cinquième, le secret est effacé).
 - `auth.forgot` : un lien est parti vers l'adresse de ce compte, à la demande de l'`ip` de la ligne, qui n'est pas forcément celle de son titulaire. Une demande sans effet (email inconnu, limite atteinte) n'écrit rien.
@@ -272,9 +293,10 @@ Une interface qui rencontre un code inconnu l'affiche tel quel.
 | `GET /api/v1/publish/whoami` | toutes | `{user: {email, name, role, totp_enabled}, token: {name, scopes, app?, expires_at}, max_artifact_bytes, public_url}` |
 | `POST /api/v1/publish/session` `{code}` | toutes ; jeton sans app | `{stage: "full", csrf_token, user, sudo_until}` et cookie de session |
 | `GET /api/v1/publish/apps` | toutes | un tableau d'apps, chacune comme la rend la route suivante, par nom ; absente des serveurs 0.6.0 et plus anciens |
-| `GET /api/v1/publish/apps/{app}` | toutes | `{slug, name, kind, bundle_id?, description, screenshots: [Screenshot], keys: [Key], latest: {stable?, beta?}}` |
+| `GET /api/v1/publish/apps/{app}` | toutes | `{slug, name, kind, bundle_id?, description, screenshots: [Screenshot], keys: [Key], latest: {stable?, beta?}, pending}` |
 | `PATCH /api/v1/publish/apps/{app}` `{description}` | `listing:write` | la même réponse que `GET` |
 | `POST /api/v1/publish/apps/{app}/screenshots` (corps `image/png`) | `listing:write` | 201 `Screenshot` ; 200 et la capture existante si l'image est déjà là |
+| `GET /api/v1/publish/apps/{app}/screenshots/{id}` | toutes | `image/png`, sans cache partagé ; absente des serveurs 0.7.0 et plus anciens |
 | `PATCH /api/v1/publish/apps/{app}/screenshots/{id}` `{caption}` | `listing:write` | `Screenshot` |
 | `PUT /api/v1/publish/apps/{app}/screenshots/order` `{ids}` | `listing:write` | `[Screenshot]` |
 | `DELETE /api/v1/publish/apps/{app}/screenshots/{id}` | `listing:write` | 204 |
@@ -282,13 +304,14 @@ Une interface qui rencontre un code inconnu l'affiche tel quel.
 | `PUT /api/v1/publish/apps/{app}/releases/{version}/artifacts/{os}/{arch}/{bundle_type}` | `releases:write` | 201 `Artifact` |
 | `DELETE /api/v1/publish/apps/{app}/artifacts/{artifact_id}` | `releases:write` ; brouillon seulement | 204 |
 | `PATCH /api/v1/publish/apps/{app}/releases/{version}` `{notes_md?, channel?, trusted_key_ids?}` | `releases:write`, plus `releases:publish` pour le canal d'une version publiée ; `trusted_key_ids` seulement en brouillon (409 `conflict` sinon) | `Release` |
-| `POST /api/v1/publish/apps/{app}/releases/{version}/publish` `{}` | `releases:publish` | `Release` |
+| `POST /api/v1/publish/apps/{app}/releases/{version}/publish` `{}` | `releases:publish` | `Release` ; mêmes contraintes que dans l'administration (« Page publique complète ») |
 | `POST /api/v1/publish/apps/{app}/releases/{version}/yank` `{reason?}` | `releases:publish` | `Release` |
 
 - `public_url` est `AM_PUBLIC_URL`, sans barre finale. C'est l'adresse que voient les machines : l'outil en tire l'hôte des noms d'images d'une stack et la commande d'installation, même quand il publie par une autre adresse (un tunnel, une adresse interne).
 - **Liste des apps** : celles que voit le propriétaire du jeton, sans les archivées, ou la seule app du jeton s'il est limité à elle. Un serveur 0.6.0 ou plus ancien répond 404 `not_found` : le client relit alors, une à une, les apps dont ce Mac a les clés.
+- `pending` vaut `true` pour une app en attente : ses versions publiées, dans `latest`, ne sont pas encore en ligne. Un serveur 0.7.0 ou plus ancien n'envoie pas ce champ.
 - `latest.stable` et `latest.beta` sont des chaînes : la dernière version publiée de chaque canal, absente s'il n'y en a pas.
-- **Fiche** : `description` est du texte brut, 4000 caractères au plus, les paragraphes séparés par une ligne vide. Les captures suivent les règles de « Captures d'écran » ; `Screenshot.url` y désigne l'image de l'administration, que le jeton ne lit pas : l'outil compare les captures par leur `sha256`.
+- **Fiche** : `description` est du texte brut, 4000 caractères au plus, les paragraphes séparés par une ligne vide. Les captures suivent les règles de « Captures d'écran » ; `Screenshot.url` y désigne l'image de l'administration, que le jeton ne lit pas : il lit la même par `GET …/screenshots/{id}`, que l'app soit en ligne ou non. L'outil compare les captures par leur `sha256`.
 - **Création d'une version** : `channel`, `notes_md` et `trusted_key_ids` sont facultatifs ; `null` vaut absent. Sans eux, un nouveau brouillon est sur le canal `stable`, avec des notes vides et sans clés déclarées.
 - **Brouillon existant** (réponse 200) : il prend le canal, les notes et les clés envoyés, puis il est renvoyé avec ses artefacts déjà reçus. C'est ce qui permet à l'outil de reprendre une publication interrompue.
   - Un champ absent garde la valeur du brouillon : relancer une publication sans redonner les notes ne les efface pas.
@@ -318,7 +341,9 @@ Une interface qui rencontre un code inconnu l'affiche tel quel.
   - `public_key` est la clé publique principale au format Tauri. Ses `+`, `/` et `=` sont encodés.
   - `editor` est l'adresse du compte du jeton de l'outil, quand ce compte n'est pas superadmin (`whoami`). Un tel jeton ne voit que les apps dont son compte est éditeur : sans cet ajout, l'outil attendrait une app qu'il ne voit pas.
   - Le fragment ne part pas vers le serveur : il ne finit dans aucun journal. Il survit à la connexion, si la session doit d'abord être ouverte.
-- **Page**, réservée aux superadmins. Elle n'agit qu'après un clic, et affiche l'identifiant de la clé, à comparer avec celui du terminal.
+- **Page**, ouverte à tout compte. Elle n'agit qu'après un clic, et affiche l'identifiant de la clé, à comparer avec celui du terminal.
+  - **Éditeur** : la page crée l'app et active sa clé, en mode sudo. L'app est alors en attente : l'outil la voit et continue, et la page donne son propre lien, à envoyer à un superadmin. Si `editor` est un autre compte que le sien, elle n'écrit rien : l'app serait à lui, et l'outil ne la verrait pas.
+  - **Superadmin**, app en attente avec cette clé active : `POST …/confirm`, avec la clé du lien. Les autres cas ci-dessous sont les siens.
   - App absente : `POST /api/admin/apps`, puis `POST /api/admin/apps/{app}/keys` avec `status: "active"`, en mode sudo.
   - App sans clé active, et sans cette clé : `POST …/keys` seul.
   - Dans ces deux cas, avec `editor` : le même clic ajoute ensuite ce compte aux éditeurs, par `PUT …/members` (les éditeurs actuels, plus lui).
@@ -334,7 +359,7 @@ Même format pour l'interface web (session) et pour l'outil (jeton).
 **En-têtes :**
 - `Content-Length` : obligatoire.
 - `X-AppsMarket-Filename` : obligatoire. Le serveur le réduit à `[A-Za-z0-9._-]{1,200}`.
-- `X-AppsMarket-Signature` : contenu du `.sig` au format Tauri, obligatoire sauf pour `dmg`.
+- `X-AppsMarket-Signature` : contenu du `.sig` au format Tauri, obligatoire pour tous les types. Un `dmg` s'en passait jusqu'au 2027-01-02 : ceux d'avant restent servis, mais un brouillon qui en garde un ne se publie plus (409 `conflict`).
 - `X-AppsMarket-SHA256` : facultatif, comparé à l'empreinte calculée.
 
 **Traitement :**
@@ -343,8 +368,9 @@ Même format pour l'interface web (session) et pour l'outil (jeton).
 2. Le corps est écrit en flux, avec SHA-256 et vérification minisign en une seule passe.
 3. La version du commentaire de confiance doit être celle de la version. Tous les artefacts d'une version doivent être signés par la même clé, `active` ou `next`. La signature est enregistrée sans aucun blanc autour.
 4. Le contenu est inspecté :
-   - `app` : `CFBundleIdentifier` doit être égal au `bundle_id` de l'app, `CFBundleShortVersionString` normalisé à la version, et les architectures du binaire à l'`arch` déclarée ; `LSMinimumSystemVersion` est relevé ;
-   - Windows et Linux : type de fichier et architecture du binaire. Les limites de cette inspection sont dans PLAN.md, « Risques et limites ».
+   - `app` : `CFBundleIdentifier` doit être égal au `bundle_id` de l'app (voir « App en attente » si elle n'en a pas), `CFBundleShortVersionString` normalisé à la version, et les architectures du binaire à l'`arch` déclarée ; `LSMinimumSystemVersion` est relevé ;
+   - Windows et Linux : type de fichier et architecture du binaire. Les limites de cette inspection sont dans PLAN.md, « Risques et limites » ;
+   - une archive qui prendrait trop de mémoire est refusée : plus de 1 Mio de métadonnées pour un élément, un chemin de plus de 4096 caractères, plus de 1000 fichiers dans `Contents/MacOS`, ou un Info.plist de plus de 256 Kio.
 5. Un emplacement ne peut être remplacé que tant que la version est un brouillon.
 
 **Erreurs :**

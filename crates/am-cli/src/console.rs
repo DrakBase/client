@@ -49,8 +49,8 @@ pub fn listen<T>(listener: Rc<dyn Listener>, work: impl FnOnce() -> T) -> T {
     work()
 }
 
-/// L'auditeur de ce fil, s'il y en a un.
-pub(crate) fn listener() -> Option<Rc<dyn Listener>> {
+/// L'auditeur de ce fil, s'il y en a un : pour lui répéter ce qu'un autre, posé par-dessus, a retenu.
+pub fn listener() -> Option<Rc<dyn Listener>> {
     LISTENER.with(|current| current.borrow().clone())
 }
 

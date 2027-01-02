@@ -157,6 +157,22 @@ impl Api {
         Ok(self.json(request)?.body)
     }
 
+    /// Remplace les notes d'une version, même publiée ou retirée (portée `releases:write`).
+    pub fn set_release_notes(
+        &self,
+        app: &AppSlug,
+        version: &Version,
+        notes: &str,
+    ) -> Result<Release, ApiError> {
+        let request = self
+            .request(
+                Method::PATCH,
+                &format!("/api/v1/publish/apps/{app}/releases/{version}"),
+            )
+            .json(&serde_json::json!({ "notes_md": notes }));
+        Ok(self.json(request)?.body)
+    }
+
     /// Envoie un artefact en flux, avec sa progression au terminal.
     pub fn upload(
         &self,
@@ -171,7 +187,7 @@ impl Api {
             format!("{}/{}/{}", upload.os, upload.arch, upload.bundle_type),
             upload.size,
         )));
-        let mut request = self
+        let request = self
             .request(
                 Method::PUT,
                 &format!(
@@ -184,14 +200,12 @@ impl Api {
             .header(CONTENT_TYPE, "application/octet-stream")
             .header(HEADER_FILENAME, upload.file_name)
             .header(HEADER_SHA256, upload.sha256)
+            .header(HEADER_SIGNATURE, upload.signature)
             .body(reqwest::Body::wrap_stream(file_chunks(
                 file,
                 upload.size,
                 Arc::clone(&progress),
             )));
-        if let Some(signature) = upload.signature {
-            request = request.header(HEADER_SIGNATURE, signature);
-        }
         let result = self.runtime.block_on(async {
             let response = request.send().await.map_err(ApiError::transport)?;
             read_reply(response).await
@@ -389,6 +403,23 @@ impl Api {
         Ok(self.json(request)?.body)
     }
 
+    /// L'image d'une capture, en PNG. Un serveur 0.7.0 ou plus ancien n'a pas cette route.
+    pub fn screenshot_image(&self, app: &AppSlug, id: &str) -> Result<Vec<u8>, ApiError> {
+        let request = self.request(
+            Method::GET,
+            &format!("/api/v1/publish/apps/{app}/screenshots/{id}"),
+        );
+        self.runtime.block_on(async {
+            let response = request
+                .timeout(JSON_TIMEOUT)
+                .send()
+                .await
+                .map_err(ApiError::transport)?;
+            let (_, png) = success_body(response).await?;
+            Ok(png.to_vec())
+        })
+    }
+
     /// Donne l'ordre complet des captures : chacune une fois.
     pub fn order_screenshots(
         &self,
@@ -464,8 +495,8 @@ pub struct Upload<'a> {
     pub size: u64,
     /// Nom déjà réduit à `[A-Za-z0-9._-]`.
     pub file_name: &'a str,
-    /// Contenu du `.sig`, sans blanc autour ; absent pour un dmg.
-    pub signature: Option<&'a str>,
+    /// Contenu du `.sig`, sans blanc autour.
+    pub signature: &'a str,
     /// SHA-256 en hexadécimal minuscule.
     pub sha256: &'a str,
 }
@@ -975,7 +1006,7 @@ mod tests {
                     path: &path,
                     size: bytes.len() as u64,
                     file_name: "agent",
-                    signature: Some(&signature),
+                    signature: &signature,
                     sha256: &hex::encode(Sha256::digest(&bytes)),
                 },
             )

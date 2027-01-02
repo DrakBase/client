@@ -3,7 +3,8 @@
 //! (`/admin/add-app#…`), où tu crées l'app et actives sa clé d'un clic, avec ta session, le mode
 //! sudo et ton code TOTP. L'outil attend ensuite que le serveur montre l'app avec sa clé active.
 //! Un jeton ne voit que les apps dont son compte est éditeur, sauf s'il est superadmin : le lien
-//! donne alors ce compte à la page, qui l'ajoute comme éditeur dans le même clic.
+//! donne alors ce compte à la page. Un éditeur y ajoute sa propre app, invisible en ligne tant qu'un
+//! superadmin ne l'a pas confirmée ; un superadmin l'ajoute pour lui, et l'en fait éditeur.
 
 use std::env;
 use std::process::{Command, Stdio};
@@ -40,8 +41,8 @@ pub struct Registration<'a> {
 /// Ce que montre le serveur.
 #[derive(Debug, PartialEq)]
 enum State {
-    /// L'app existe, avec la clé principale active : son nom.
-    Ready(String),
+    /// L'app existe, avec la clé principale active. `waiting` : un superadmin doit encore la confirmer.
+    Ready { name: String, waiting: bool },
     /// L'app n'existe pas, ou n'a aucune clé active : la page le règle.
     Pending,
     /// Le serveur ne répond pas, ou pas comme prévu : peut-être redémarre-t-il.
@@ -79,19 +80,22 @@ impl Registration<'_> {
         // Un jeton limité à une autre app ne verrait jamais celle-ci.
         connection.require_app(self.app)?;
         let api = &connection.api;
+        let editor = self.editor(connection);
+        let url = self.page_url(api.server(), editor.as_deref());
         match self.state(api)? {
-            State::Ready(name) => {
+            State::Ready { name, waiting } => {
                 say!(
                     "✓ app « {name} » sur le serveur, clé {} active",
                     self.key_id
                 );
+                if waiting {
+                    self.say_waiting(&url);
+                }
                 return Ok(());
             }
             State::Unreachable(problem) => bail!("{} : {problem}", api.server()),
             State::Pending => {}
         }
-        let editor = self.editor(connection);
-        let url = self.page_url(api.server(), editor.as_deref());
         say!(
             "· l'app {} n'est pas encore prête sur le serveur : j'ouvre l'administration pour la déclarer, avec sa clé {}. Vérifie que la page montre bien cet identifiant, puis valide :",
             self.app,
@@ -99,7 +103,7 @@ impl Registration<'_> {
         );
         if let Some(editor) = &editor {
             say!(
-                "· le jeton de l'outil est celui de {editor}, qui n'est pas superadmin : il ne voit que les apps dont il est éditeur. La page l'ajoute comme éditeur de {} dans le même clic",
+                "· le jeton de l'outil est celui de {editor}, qui n'est pas superadmin : connecte-toi à la page avec ce compte pour ajouter {}, qu'un superadmin confirmera ensuite, ou envoie l'adresse à un superadmin, qui l'ajoute pour toi",
                 self.app
             );
         }
@@ -114,11 +118,14 @@ impl Registration<'_> {
         loop {
             thread::sleep(POLL_INTERVAL);
             match self.state(api)? {
-                State::Ready(name) => {
+                State::Ready { name, waiting } => {
                     say!(
                         "✓ app « {name} » déclarée sur le serveur, clé {} active",
                         self.key_id
                     );
+                    if waiting {
+                        self.say_waiting(&url);
+                    }
                     return Ok(());
                 }
                 State::Unreachable(problem) if !announced => {
@@ -139,6 +146,16 @@ impl Registration<'_> {
                 );
             }
         }
+    }
+
+    /// L'app est prête, mais rien n'en est visible en ligne : `url` est la page où un superadmin la
+    /// confirme.
+    fn say_waiting(&self, url: &str) {
+        say!(
+            "! l'app {} attend la confirmation d'un superadmin : ni elle ni ses versions ne sont visibles en ligne d'ici là. Envoie-lui cette adresse :",
+            self.app
+        );
+        say!("  {url}");
     }
 
     /// Le compte du jeton, s'il doit devenir éditeur de l'app pour la voir : tout compte sauf un
@@ -172,7 +189,10 @@ impl Registration<'_> {
             .find(|key| key.key_id.eq_ignore_ascii_case(&ours));
         let active = info.keys.iter().find(|key| key.status == KeyStatus::Active);
         match (key.map(|key| key.status), active) {
-            (Some(KeyStatus::Active), _) => Ok(State::Ready(info.name)),
+            (Some(KeyStatus::Active), _) => Ok(State::Ready {
+                name: info.name,
+                waiting: info.pending,
+            }),
             (_, Some(other)) => bail!(
                 "l'app {app} a déjà une autre clé active sur le serveur, {}, alors que le projet embarque la clé {ours} : changer de clé demande une version de transition (onglet Clés de l'administration)",
                 other.key_id
@@ -347,10 +367,15 @@ mod tests {
                 public_key: public_key.clone(),
                 status: "active".to_owned(),
             });
-        assert_eq!(
-            registration.state(api).unwrap(),
-            State::Ready("Test App".to_owned())
-        );
+        let ready = |waiting| State::Ready {
+            name: "Test App".to_owned(),
+            waiting,
+        };
+        assert_eq!(registration.state(api).unwrap(), ready(false));
+        registration.ensure(&connection).unwrap();
+        // Celle d'un éditeur, en attente : l'outil continue aussi.
+        server.state().apps.get_mut("test-app").unwrap().pending = true;
+        assert_eq!(registration.state(api).unwrap(), ready(true));
         registration.ensure(&connection).unwrap();
 
         // Une autre clé active, ou une app d'un autre type : la page n'y peut rien.

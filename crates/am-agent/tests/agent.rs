@@ -7,6 +7,8 @@
 mod support;
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -16,6 +18,23 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 use support::fake_server::FakeServer;
 use support::{APP, Machine, Release, arch, fixtures, key};
+
+/// Docker essaie le HTTPS même auprès d'un registre déclaré en HTTP, et ne se rabat sur lui qu'après
+/// avoir lu une réponse HTTP : l'essai sous Linux en dépend (`trial/linux.sh`).
+#[test]
+fn the_fake_server_answers_a_tls_hello_in_plain_http() {
+    let server = FakeServer::start();
+    let mut stream = TcpStream::connect(server.url.trim_start_matches("http://")).unwrap();
+    // Un ClientHello de la taille de ceux de Docker 29 : type 22, TLS 1.0, 1 500 octets.
+    let mut hello = vec![0x16, 3, 1, 5, 220];
+    hello.resize(5 + 1500, 0);
+    stream.write_all(&hello).unwrap();
+    // Une connexion coupée aurait le temps d'arriver, et ferait perdre la réponse.
+    thread::sleep(Duration::from_millis(200));
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+}
 
 /// Une machine où « demo » 1.0.0 est installée, journaux vidés.
 fn installed() -> (Machine, FakeServer) {

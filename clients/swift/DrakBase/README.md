@@ -35,11 +35,11 @@ Sans configuration complète, l'updater reste `unavailable` et le dit dans l'int
 
 ## Installation
 
-Le paquet s'installe depuis le dépôt public des clients de DrakBase, par HTTPS : le manifeste de la racine du dépôt (`Package.swift`) expose le produit `DrakBase`. Les versions suivent les étiquettes du dépôt (`v0.7.0`…). Jusqu'à la 0.2, le produit s'appelait `AppsMarketKit`.
+Le paquet s'installe depuis le dépôt public des clients de DrakBase, par HTTPS : le manifeste de la racine du dépôt (`Package.swift`) expose le produit `DrakBase`. Les versions suivent les étiquettes du dépôt (`v0.8.0`…). Jusqu'à la 0.2, le produit s'appelait `AppsMarketKit`.
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/DrakBase/client.git", from: "0.7.0"),
+    .package(url: "https://github.com/DrakBase/client.git", from: "0.8.0"),
 ],
 targets: [
     .executableTarget(name: "MonApp", dependencies: [

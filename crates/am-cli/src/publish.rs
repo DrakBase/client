@@ -23,6 +23,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use am_protocol::listing::missing_for_stable;
 use am_protocol::publish::MAX_NOTES_CHARS;
 use am_protocol::signature::{KeyId, PublicKey, Signature, SignatureError};
 use am_protocol::{Channel, Os, Version};
@@ -30,11 +31,12 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::api::{self, Api, AppInfo, AppKind, Artifact, KeyStatus, NewRelease, Release, Upload};
-use crate::artifact::{self, Designation, LocalArtifact};
+use crate::artifact::{self, Designation, LocalArtifact, Slot};
 use crate::cli_project::{self, CliManifest};
 use crate::connection::{self, ConnectError, Connection, PUBLISH_SCOPE, WRITE_SCOPE, failure};
 use crate::credentials::{Secrets, ServerUrl};
 use crate::home::{AppSlug, HomeArgs};
+use crate::sign::Signer;
 use crate::tauri;
 
 /// Morceaux lus pour le SHA-256 et la vérification des signatures.
@@ -44,7 +46,7 @@ const READ_BYTES: usize = 256 * 1024;
 pub struct Args {
     /// Artefacts : <os>/<arch>/<type>=<fichier>, par exemple darwin/universal/app=Nom-1.2.0.app.tar.gz,
     /// ou le fichier seul quand il suffit à déduire son emplacement. Leur signature <fichier>.sig
-    /// est lue à côté, sauf pour un dmg
+    /// est lue à côté ; un dmg qui n'en a pas est signé ici, avec la clé de l'app
     #[arg(value_name = "ARTEFACT", required = true)]
     artifacts: Vec<String>,
 
@@ -108,8 +110,13 @@ pub fn run(args: Args) -> Result<ExitCode> {
         .iter()
         .map(|text| Designation::parse(text))
         .collect::<Result<Vec<_>>>()?;
-    let artifacts = artifact::prepare(&designations, &args.app, &version)?;
     let secrets = Secrets::select(&home)?;
+    let signer = Signer {
+        home: &home,
+        secrets: &secrets,
+        key: None,
+    };
+    let artifacts = artifact::prepare(&designations, &args.app, &version, &signer)?;
     let request = Request {
         app: &args.app,
         version: &version,
@@ -206,6 +213,7 @@ impl Session {
         let session = Self { connection, app };
         session.print_summary(request);
         session.check_version(request)?;
+        session.check_listing(request)?;
         Ok(session)
     }
 
@@ -264,6 +272,22 @@ impl Session {
         {
             alert!(
                 "attention : la version stable {stable} est plus haute ; les testeurs de la bêta la garderont, sans recevoir {version}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Le serveur ne publie une version stable que si la page publique de l'app est complète : le dire
+    /// avant d'envoyer quoi que ce soit.
+    fn check_listing(&self, request: &Request<'_>) -> Result<()> {
+        if !request.publish || request.channel != Channel::Stable {
+            return Ok(());
+        }
+        let app = &self.app;
+        if let Some(missing) = missing_for_stable(&app.description, app.screenshots.len()) {
+            bail!(
+                "il manque {missing} à la page publique de l'app {slug}\nUne version stable n'est pas publiée sans. Complète-la avec « drakbase listing {slug} --description <fichier> --screenshot <capture.png> », ou publie en bêta.",
+                slug = app.slug
             );
         }
         Ok(())
@@ -351,7 +375,7 @@ impl Session {
             }
         };
         if let Some(embedded) = &embedded
-            && let Some(signing) = checked.iter().find_map(|check| check.key)
+            && let Some(signing) = checked.first().map(|check| check.key)
             && !embedded.contains(&signing)
         {
             alert!(
@@ -541,16 +565,15 @@ impl Session {
                 self.check_bundle_id(contents.info.identifier.as_deref(), &artifact.path)?;
             }
             let check = hash_and_verify(artifact, &keys, request.version, &self.app.slug)?;
-            if let Some(key) = check.key {
-                match first_key {
-                    Some((first, other)) if first != key => bail!(
-                        "les artefacts d'une version sont tous signés par la même clé : {} l'est par {first}, {} par {key}",
-                        other.display(),
-                        artifact.path.display()
-                    ),
-                    Some(_) => {}
-                    None => first_key = Some((key, &artifact.path)),
-                }
+            let key = check.key;
+            match first_key {
+                Some((first, other)) if first != key => bail!(
+                    "les artefacts d'une version sont tous signés par la même clé : {} l'est par {first}, {} par {key}",
+                    other.display(),
+                    artifact.path.display()
+                ),
+                Some(_) => {}
+                None => first_key = Some((key, &artifact.path)),
             }
             say!("✓ {}", describe_artifact(artifact, &check, &keys));
             checked.push(check);
@@ -569,12 +592,33 @@ impl Session {
         release: &Release,
     ) -> Result<()> {
         let version = request.version;
-        for (artifact, check) in artifacts.iter().zip(checked) {
-            let slot = artifact.slot;
-            let existing = release.artifacts.iter().find(|existing| {
+        let in_draft = |slot: Slot| {
+            release.artifacts.iter().find(move |existing| {
                 (existing.os, existing.arch, existing.bundle_type)
                     == (slot.os, slot.arch, slot.bundle_type)
-            });
+            })
+        };
+        // Une version n'a qu'une clé : le serveur refuserait le premier fichier signé par une autre
+        // tant que le brouillon en garde de l'ancienne. Ceux que la commande remplace partent d'abord.
+        for (artifact, check) in artifacts.iter().zip(checked) {
+            let slot = artifact.slot;
+            let Some(existing) = in_draft(slot).filter(|existing| {
+                existing
+                    .signed_key_id
+                    .as_deref()
+                    .is_some_and(|signed| !signed.eq_ignore_ascii_case(&check.key.to_hex()))
+            }) else {
+                continue;
+            };
+            self.connection
+                .api
+                .delete_artifact(request.app, &existing.id)
+                .map_err(|error| failure(error, format!("retrait de {slot} du brouillon")))?;
+            say!("· {slot} : retiré du brouillon, une autre clé le signait");
+        }
+        for (artifact, check) in artifacts.iter().zip(checked) {
+            let slot = artifact.slot;
+            let existing = in_draft(slot);
             if existing
                 .is_some_and(|existing| same_artifact(existing, artifact.size, check, version))
             {
@@ -588,7 +632,7 @@ impl Session {
                 path: &artifact.path,
                 size: artifact.size,
                 file_name: &artifact.upload_name,
-                signature: artifact.signature.as_deref(),
+                signature: &artifact.signature,
                 sha256: &check.sha256,
             };
             let uploaded = self
@@ -684,6 +728,12 @@ impl Session {
             "✓ Version {version} publiée sur le canal {}.",
             channel_name(published.channel)
         );
+        if self.app.pending {
+            say!(
+                "! l'app {} attend la confirmation d'un superadmin : cette version sera en ligne dès qu'il l'aura confirmée.",
+                request.app
+            );
+        }
         for artifact in &published.artifacts {
             say!(
                 "  {}/{}/{} : {}",
@@ -719,30 +769,24 @@ fn check_token(connection: &Connection, request: &Request<'_>) -> Result<()> {
 struct Checked {
     /// SHA-256 en hexadécimal minuscule.
     sha256: String,
-    /// La clé de l'app qui le signe ; aucune pour un dmg.
-    key: Option<KeyId>,
+    /// La clé de l'app qui le signe.
+    key: KeyId,
 }
 
 /// L'artefact du brouillon est-il celui de la commande, de cette taille ? Le même fichier (taille
 /// et SHA-256), et la même signature : la clé qui signe et la version signée, que le serveur garde
-/// avec lui. Un dmg n'a ni l'une ni l'autre, des deux côtés.
+/// avec lui. Un dmg envoyé avant que l'outil les signe n'a ni l'une ni l'autre : il repart.
 fn same_artifact(existing: &Artifact, size: u64, check: &Checked, version: &Version) -> bool {
     let same_file = existing.size == size && existing.sha256.eq_ignore_ascii_case(&check.sha256);
-    let same_signature = match check.key {
-        Some(key) => {
-            existing
-                .signed_key_id
-                .as_deref()
-                .is_some_and(|signed| signed.eq_ignore_ascii_case(&key.to_hex()))
-                && existing.signed_version.as_deref() == Some(version.to_string().as_str())
-        }
-        None => existing.signed_key_id.is_none() && existing.signed_version.is_none(),
-    };
+    let same_signature = existing
+        .signed_key_id
+        .as_deref()
+        .is_some_and(|signed| signed.eq_ignore_ascii_case(&check.key.to_hex()))
+        && existing.signed_version.as_deref() == Some(version.to_string().as_str());
     same_file && same_signature
 }
 
-/// Calcule le SHA-256 du fichier et, s'il est signé, vérifie sa signature avec la clé de l'app
-/// qu'elle désigne, dans l'ordre de docs/PROTOCOLE.md, en une seule lecture.
+/// Calcule le SHA-256 du fichier et vérifie sa signature avec la clé de l'app qu'elle désigne, dans l'ordre de docs/PROTOCOLE.md, en une seule lecture.
 fn hash_and_verify(
     artifact: &LocalArtifact,
     keys: &[ServerKey],
@@ -753,23 +797,7 @@ fn hash_and_verify(
     let mut file = File::open(path).with_context(|| format!("ouverture de {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; READ_BYTES];
-    let Some(text) = &artifact.signature else {
-        loop {
-            let read = file
-                .read(&mut buffer)
-                .with_context(|| format!("lecture de {}", path.display()))?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-        }
-        return Ok(Checked {
-            sha256: hex::encode(hasher.finalize()),
-            key: None,
-        });
-    };
-
-    let signature = Signature::from_tauri(text)
+    let signature = Signature::from_tauri(&artifact.signature)
         .with_context(|| format!("{}.sig : signature illisible", path.display()))?;
     let Some(key) = keys
         .iter()
@@ -830,7 +858,7 @@ fn hash_and_verify(
     }
     Ok(Checked {
         sha256: hex::encode(hasher.finalize()),
-        key: Some(key.public.key_id()),
+        key: key.public.key_id(),
     })
 }
 
@@ -873,16 +901,11 @@ fn describe_artifact(artifact: &LocalArtifact, check: &Checked, keys: &[ServerKe
             images.join(", ")
         ));
     }
-    match check.key {
-        Some(key) => {
-            let status = keys
-                .iter()
-                .find(|known| known.public.key_id() == key)
-                .map_or("", |known| api::key_status_label(known.status));
-            text.push_str(&format!(", signé par la clé {key} ({status})"));
-        }
-        None => text.push_str(", sans signature (première installation)"),
-    }
+    let status = keys
+        .iter()
+        .find(|known| known.public.key_id() == check.key)
+        .map_or("", |known| api::key_status_label(known.status));
+    text.push_str(&format!(", signé par la clé {} ({status})", check.key));
     if artifact.upload_name != artifact.file_name {
         text.push_str(&format!(", envoyé sous le nom {}", artifact.upload_name));
     }
@@ -962,11 +985,7 @@ mod tests {
         let key = KeyId::from_bytes([1, 2, 3, 4, 5, 6, 7, 0xab]);
         let signed = Checked {
             sha256: "ab".repeat(32),
-            key: Some(key),
-        };
-        let unsigned = Checked {
-            sha256: "ab".repeat(32),
-            key: None,
+            key,
         };
         let same =
             |existing: Artifact, check: &Checked| same_artifact(&existing, 10, check, &version);
@@ -1000,17 +1019,11 @@ mod tests {
         ));
         let other_file = Checked {
             sha256: "cd".repeat(32),
-            key: Some(key),
+            key,
         };
         assert!(!same(
             on_server(Some("AB07060504030201"), Some("1.2.0")),
             &other_file
-        ));
-        // Un dmg n'est signé d'aucun côté.
-        assert!(same(on_server(None, None), &unsigned));
-        assert!(!same(
-            on_server(Some("AB07060504030201"), Some("1.2.0")),
-            &unsigned
         ));
     }
 }

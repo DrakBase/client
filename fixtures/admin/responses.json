@@ -53,6 +53,12 @@
             }
           ],
           "name": "string",
+          "pending_since": {
+            "|": [
+              "null",
+              "string"
+            ]
+          },
           "screenshots": [
             {
               "caption": "string",
@@ -113,8 +119,14 @@
         "keys": [],
         "kind": "string",
         "listed": "boolean",
-        "members": [],
+        "members?": [],
         "name": "string",
+        "pending_since": {
+          "|": [
+            "null",
+            "string"
+          ]
+        },
         "screenshots": [],
         "slug": "string"
       },
@@ -142,17 +154,6 @@
       },
       "content_type": "application/json",
       "error": "csrf_failed",
-      "method": "POST",
-      "route": "/api/admin/apps",
-      "status": 403
-    },
-    {
-      "body": {
-        "error": "string",
-        "message": "string"
-      },
-      "content_type": "application/json",
-      "error": "forbidden",
       "method": "POST",
       "route": "/api/admin/apps",
       "status": 403
@@ -250,6 +251,12 @@
           }
         ],
         "name": "string",
+        "pending_since": {
+          "|": [
+            "null",
+            "string"
+          ]
+        },
         "screenshots": [
           {
             "caption": "string",
@@ -328,6 +335,7 @@
           }
         ],
         "name": "string",
+        "pending_since": "null",
         "screenshots": [
           {
             "caption": "string",
@@ -399,6 +407,76 @@
       "method": "DELETE",
       "route": "/api/admin/apps/{app}/artifacts/{artifact_id}",
       "status": 404
+    },
+    {
+      "body": {
+        "archived_at": "null",
+        "bundle_id": "null",
+        "created_at": "string",
+        "default_linux_bundle": "null",
+        "default_windows_bundle": "null",
+        "description": "string",
+        "icon_url": "null",
+        "keys": [
+          {
+            "created_at": "string",
+            "key_id": "string",
+            "public_key": "string",
+            "status": "string"
+          }
+        ],
+        "kind": "string",
+        "listed": "boolean",
+        "members": [
+          {
+            "email": "string",
+            "id": "number",
+            "name": "string"
+          }
+        ],
+        "name": "string",
+        "pending_since": "null",
+        "screenshots": [],
+        "slug": "string"
+      },
+      "content_type": "application/json",
+      "error": null,
+      "method": "POST",
+      "route": "/api/admin/apps/{app}/confirm",
+      "status": 200
+    },
+    {
+      "body": {
+        "error": "string",
+        "message": "string"
+      },
+      "content_type": "application/json",
+      "error": "forbidden",
+      "method": "POST",
+      "route": "/api/admin/apps/{app}/confirm",
+      "status": 403
+    },
+    {
+      "body": {
+        "error": "string",
+        "message": "string"
+      },
+      "content_type": "application/json",
+      "error": "not_found",
+      "method": "POST",
+      "route": "/api/admin/apps/{app}/confirm",
+      "status": 404
+    },
+    {
+      "body": {
+        "error": "string",
+        "message": "string"
+      },
+      "content_type": "application/json",
+      "error": "conflict",
+      "method": "POST",
+      "route": "/api/admin/apps/{app}/confirm",
+      "status": 409
     },
     {
       "body": null,
@@ -487,6 +565,17 @@
         "message": "string"
       },
       "content_type": "application/json",
+      "error": "forbidden",
+      "method": "POST",
+      "route": "/api/admin/apps/{app}/keys",
+      "status": 403
+    },
+    {
+      "body": {
+        "error": "string",
+        "message": "string"
+      },
+      "content_type": "application/json",
       "error": "conflict",
       "method": "POST",
       "route": "/api/admin/apps/{app}/keys",
@@ -563,6 +652,7 @@
           }
         ],
         "name": "string",
+        "pending_since": "null",
         "screenshots": [
           {
             "caption": "string",
@@ -612,18 +702,8 @@
               },
               "os": "string",
               "sha256": "string",
-              "signed_key_id": {
-                "|": [
-                  "null",
-                  "string"
-                ]
-              },
-              "signed_version": {
-                "|": [
-                  "null",
-                  "string"
-                ]
-              },
+              "signed_key_id": "string",
+              "signed_version": "string",
               "size": "number",
               "url": "string"
             }
@@ -763,18 +843,8 @@
             },
             "os": "string",
             "sha256": "string",
-            "signed_key_id": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
-            "signed_version": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
+            "signed_key_id": "string",
+            "signed_version": "string",
             "size": "number",
             "url": "string"
           }
@@ -857,18 +927,8 @@
             },
             "os": "string",
             "sha256": "string",
-            "signed_key_id": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
-            "signed_version": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
+            "signed_key_id": "string",
+            "signed_version": "string",
             "size": "number",
             "url": "string"
           }
@@ -926,18 +986,8 @@
         },
         "os": "string",
         "sha256": "string",
-        "signed_key_id": {
-          "|": [
-            "null",
-            "string"
-          ]
-        },
-        "signed_version": {
-          "|": [
-            "null",
-            "string"
-          ]
-        },
+        "signed_key_id": "string",
+        "signed_version": "string",
         "size": "number",
         "url": "string"
       },
@@ -987,18 +1037,8 @@
             },
             "os": "string",
             "sha256": "string",
-            "signed_key_id": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
-            "signed_version": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
+            "signed_key_id": "string",
+            "signed_version": "string",
             "size": "number",
             "url": "string"
           }
@@ -1054,18 +1094,8 @@
             },
             "os": "string",
             "sha256": "string",
-            "signed_key_id": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
-            "signed_version": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
+            "signed_key_id": "string",
+            "signed_version": "string",
             "size": "number",
             "url": "string"
           }
@@ -1121,18 +1151,8 @@
             },
             "os": "string",
             "sha256": "string",
-            "signed_key_id": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
-            "signed_version": {
-              "|": [
-                "null",
-                "string"
-              ]
-            },
+            "signed_key_id": "string",
+            "signed_version": "string",
             "size": "number",
             "url": "string"
           }
@@ -1362,6 +1382,7 @@
           }
         ],
         "name": "string",
+        "pending_since": "null",
         "screenshots": [
           {
             "caption": "string",
@@ -1434,6 +1455,7 @@
               "images?": {
                 "web": "string"
               },
+              "key_id?": "string",
               "kind?": "string",
               "listed?": {
                 "|": [
@@ -1450,6 +1472,7 @@
               "notes_md?": "boolean",
               "op?": "string",
               "os?": "string",
+              "pending?": "boolean",
               "platform?": {
                 "|": [
                   "null",
@@ -1484,12 +1507,7 @@
                 "string"
               ],
               "sha256?": "string",
-              "signed_key_id?": {
-                "|": [
-                  "null",
-                  "string"
-                ]
-              },
+              "signed_key_id?": "string",
               "size?": "number",
               "stage?": "string",
               "status?": "string",

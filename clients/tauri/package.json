@@ -1,7 +1,7 @@
 {
   "name": "@drakbase/tauri",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Aide TypeScript des apps Tauri 2 pour les mises à jour de DrakBase - Apps Market",
   "type": "module",
   "license": "MIT",

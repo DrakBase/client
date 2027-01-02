@@ -35,7 +35,7 @@ use crate::files;
 use crate::home::{AppSlug, Home};
 use crate::project;
 use crate::publish::{Request, Session};
-use crate::sign;
+use crate::sign::{self, Signer};
 
 /// Ce que demande `release --stack`.
 pub struct Options<'a> {
@@ -221,7 +221,12 @@ pub fn release(secrets: &Secrets, home: &Home, options: &Options<'_>) -> Result<
             ))
         })
         .collect::<Result<Vec<_>>>()?;
-    let artifacts = artifact::prepare(&designations, app, version)?;
+    let signer = Signer {
+        home,
+        secrets,
+        key: options.key,
+    };
+    let artifacts = artifact::prepare(&designations, app, version, &signer)?;
     session.deliver_with(&request, &artifacts, |api| {
         say!("Images :");
         images::upload(api, app, &prepared, &|path, size| {

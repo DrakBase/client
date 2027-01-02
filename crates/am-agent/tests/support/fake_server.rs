@@ -16,6 +16,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,8 +27,12 @@ use axum::extract::{Path as UrlPath, Query, State as Shared};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::Listener;
 use axum::{Json, Router};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 
 /// Une version publiée, avec son unique artefact.
 #[derive(Clone, Debug)]
@@ -135,6 +140,76 @@ pub struct FakeServer {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
+/// Premier octet d'une connexion chiffrée : une poignée de main TLS.
+const TLS_HANDSHAKE: u8 = 0x16;
+
+/// Les connexions en HTTP. Docker essaie d'abord le HTTPS, même auprès d'un registre déclaré sans
+/// chiffrement, et ne se rabat sur le HTTP qu'après avoir lu une réponse HTTP. hyper en fait une dès
+/// les premiers octets, puis ferme sans lire la suite : le système coupe alors la connexion, et la
+/// réponse se perd en route. Ces demandes-là sont donc lues en entier, et refusées ici.
+struct PlainListener {
+    address: SocketAddr,
+    accepted: mpsc::Receiver<(TcpStream, SocketAddr)>,
+}
+
+impl PlainListener {
+    fn new(mut listener: TcpListener) -> Self {
+        let address = listener.local_addr().unwrap();
+        let (sender, accepted) = mpsc::channel(16);
+        tokio::spawn(async move {
+            loop {
+                // Celui d'axum : il réessaie après une erreur.
+                let (stream, peer) = Listener::accept(&mut listener).await;
+                let sender = sender.clone();
+                // À part : une connexion qui n'envoie rien ne retient pas les autres.
+                tokio::spawn(async move {
+                    let mut first = [0];
+                    match stream.peek(&mut first).await {
+                        Ok(1) if first[0] == TLS_HANDSHAKE => {
+                            let _ = refuse_tls(stream).await;
+                        }
+                        _ => {
+                            let _ = sender.send((stream, peer)).await;
+                        }
+                    }
+                });
+            }
+        });
+        Self { address, accepted }
+    }
+}
+
+impl Listener for PlainListener {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+        match self.accepted.recv().await {
+            Some(accepted) => accepted,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(self.address)
+    }
+}
+
+/// Lit l'enregistrement TLS (type, version et longueur sur cinq octets, puis son contenu), répond en
+/// HTTP, et laisse le client fermer.
+async fn refuse_tls(mut stream: TcpStream) -> io::Result<()> {
+    let mut header = [0; 5];
+    stream.read_exact(&mut header).await?;
+    let mut hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+    stream.read_exact(&mut hello).await?;
+    stream
+        .write_all(b"HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n")
+        .await?;
+    stream.shutdown().await?;
+    tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
+    Ok(())
+}
+
 impl FakeServer {
     /// Démarre sur un port libre de la boucle locale, dans un fil à part.
     pub fn start() -> Self {
@@ -166,8 +241,8 @@ impl FakeServer {
                 .build()
                 .unwrap();
             runtime.block_on(async move {
-                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                axum::serve(listener, app)
+                let listener = TcpListener::from_std(listener).unwrap();
+                axum::serve(PlainListener::new(listener), app)
                     .with_graceful_shutdown(async {
                         let _ = stop.await;
                     })

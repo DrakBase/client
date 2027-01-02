@@ -1,7 +1,7 @@
 {
   "name": "@drakbase/tauri",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Aide TypeScript des apps Tauri 2 pour les mises à jour de DrakBase - Apps Market, installable par l'adresse du dépôt public des clients (git+https://github.com/DrakBase/client.git). Le développement se fait dans clients/tauri.",
   "type": "module",
   "license": "MIT",

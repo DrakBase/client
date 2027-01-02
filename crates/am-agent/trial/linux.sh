@@ -86,6 +86,8 @@ printf 'FROM alpine:3.24\n' >"$work/Dockerfile"
 docker buildx build --quiet --platform linux/arm64 --provenance=false --sbom=false \
   --output "type=oci,tar=false,dest=$work/oci" "$work" >/dev/null
 cargo build --quiet -p am-agent --example trial_server
+# Le dossier de construction se demande à cargo : les worktrees partagent celui du dépôt principal.
+target=$(cargo metadata --format-version 1 --no-deps | sed -E 's/.*"target_directory":"([^"]*)".*/\1/')
 
 # Relance le faux serveur avec ces versions publiées.
 serve() {
@@ -93,7 +95,7 @@ serve() {
     kill "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
   fi
-  target/debug/examples/trial_server "127.0.0.1:$port" "http://$host" "$work/oci" "$@" \
+  "$target/debug/examples/trial_server" "127.0.0.1:$port" "http://$host" "$work/oci" "$@" \
     >"$work/server.log" 2>&1 &
   server_pid=$!
   # Prêt quand il l'écrit : toutes ses versions sont alors publiées.

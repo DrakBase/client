@@ -19,13 +19,13 @@ Chaque version est signée sur le Mac du développeur, avec une clé propre à l
 L'outil, sur un Mac avec Rust :
 
 ```bash
-cargo install --git https://github.com/DrakBase/client --tag v0.7.0 am-cli --locked
+cargo install --git https://github.com/DrakBase/client --tag v0.8.0 am-cli --locked
 ```
 
 Le paquet Swift, dans `Package.swift`, ou dans Xcode par File › Add Package Dependencies… :
 
 ```swift
-.package(url: "https://github.com/DrakBase/client.git", from: "0.7.0"),
+.package(url: "https://github.com/DrakBase/client.git", from: "0.8.0"),
 // dans la cible de l'app :
 .product(name: "DrakBase", package: "client"),
 ```
@@ -33,7 +33,7 @@ Le paquet Swift, dans `Package.swift`, ou dans Xcode par File › Add Package De
 L'aide Tauri, dans `package.json` :
 
 ```json
-"@drakbase/tauri": "git+https://github.com/DrakBase/client.git#semver:^0.7.0"
+"@drakbase/tauri": "git+https://github.com/DrakBase/client.git#semver:^0.8.0"
 ```
 
 `drakbase init <slug>`, lancé à la racine du projet, écrit lui-même la configuration et ces dépendances, puis dit ce qui reste à écrire. Les guides complets sont dans `clients/swift/DrakBase/README.md` et `clients/tauri/README.md`.

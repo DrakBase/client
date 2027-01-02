@@ -114,7 +114,7 @@ def bootstrap(base_url, origin, email, password, app):
         "/api/admin/me/tokens",
         {
             "name": "essai de bout en bout",
-            "scopes": ["releases:write", "releases:publish"],
+            "scopes": ["releases:write", "releases:publish", "listing:write"],
             "app": app["slug"],
             "expires_in_days": 1,
         },

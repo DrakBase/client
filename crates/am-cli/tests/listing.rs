@@ -13,8 +13,19 @@ use std::process::Output;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
+use am_cli::api::Api;
+use am_cli::credentials::{ServerUrl, Token};
 use support::fake_server::{FakeServer, State};
 use support::{both, drakbase, login, run, stderr, stdout};
+
+/// L'app d'essai, sans description ni capture.
+fn without_listing() -> State {
+    let mut state = State::demo(None);
+    let app = state.apps.get_mut("test-app").unwrap();
+    app.description.clear();
+    app.screenshots.clear();
+    state
+}
 
 /// Image PNG complète, en niveaux de gris, d'un seul ton : `shade` change son SHA-256.
 fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
@@ -108,7 +119,7 @@ fn assert_contains(text: &str, expected: &[&str]) {
 
 #[test]
 fn the_listing_is_shown_without_the_listing_scope() {
-    let mut state = State::demo(None);
+    let mut state = without_listing();
     let app = state.apps.get_mut("test-app").unwrap();
     app.description = "Traduit tes textes.\n\nSans compte, sans pisteur.".to_owned();
     let (a, b) = (png(1280, 800, 1), png(640, 480, 2));
@@ -134,7 +145,7 @@ fn the_listing_is_shown_without_the_listing_scope() {
     assert!(changes(&server).is_empty());
 
     // Sans rien sur la fiche.
-    let server = FakeServer::start(State::demo(None));
+    let server = FakeServer::start(without_listing());
     login(home.path(), &server.url, "amk_essai_ecriture");
     let output = listing(home.path(), &[]);
     assert!(output.status.success(), "{}", both(&output));
@@ -146,7 +157,7 @@ fn the_listing_is_shown_without_the_listing_scope() {
 
 #[test]
 fn the_server_follows_the_command() {
-    let server = FakeServer::start(State::demo(None));
+    let server = FakeServer::start(without_listing());
     let home = tempfile::tempdir().unwrap();
     let output = login(home.path(), &server.url, "amk_essai_complet");
     assert!(output.status.success(), "{}", both(&output));
@@ -285,7 +296,7 @@ fn the_server_follows_the_command() {
 
 #[test]
 fn removals_come_first_so_a_full_listing_can_change() {
-    let mut state = State::demo(None);
+    let mut state = without_listing();
     let kept = png(320, 320, 100);
     state.add_screenshot("test-app", &kept, "");
     for shade in 1..10 {
@@ -319,7 +330,7 @@ fn removals_come_first_so_a_full_listing_can_change() {
 
 #[test]
 fn clear_screenshots_removes_them_all() {
-    let mut state = State::demo(None);
+    let mut state = without_listing();
     let first = png(1280, 800, 1);
     state.add_screenshot("test-app", &first, "Accueil");
     state.add_screenshot("test-app", &png(1280, 800, 2), "");
@@ -358,7 +369,7 @@ fn clear_screenshots_removes_them_all() {
 
 #[test]
 fn a_dry_run_changes_nothing() {
-    let mut state = State::demo(None);
+    let mut state = without_listing();
     state.apps.get_mut("test-app").unwrap().description = "Ancienne.".to_owned();
     let old = png(1280, 800, 1);
     let kept = png(1280, 800, 2);
@@ -414,7 +425,7 @@ fn a_dry_run_changes_nothing() {
 
 #[test]
 fn local_checks_come_before_any_request() {
-    let server = FakeServer::start(State::demo(None));
+    let server = FakeServer::start(without_listing());
     let home = tempfile::tempdir().unwrap();
     login(home.path(), &server.url, "amk_essai_complet");
     let requests = server.state().requests.len();
@@ -478,7 +489,7 @@ fn local_checks_come_before_any_request() {
 
 #[test]
 fn a_token_without_the_scope_is_told_what_to_do() {
-    let server = FakeServer::start(State::demo(None));
+    let server = FakeServer::start(without_listing());
     let home = tempfile::tempdir().unwrap();
     login(home.path(), &server.url, "amk_essai_ecriture");
     let description = file(home.path(), "description.txt", b"Nouvelle.");
@@ -513,7 +524,7 @@ fn a_token_without_the_scope_is_told_what_to_do() {
 
 #[test]
 fn doctor_warns_when_the_token_cannot_change_the_listing() {
-    let server = FakeServer::start(State::demo(None));
+    let server = FakeServer::start(without_listing());
     let home = tempfile::tempdir().unwrap();
     let empty = tempfile::tempdir().unwrap();
     let warning =
@@ -539,4 +550,19 @@ fn the_help_gives_the_size_limit_in_the_unit_of_the_server() {
     let output = run(drakbase(home.path()).args(["listing", "--help"]));
     assert!(output.status.success(), "{}", both(&output));
     assert_contains(&stdout(&output), &["8 Mio au plus chacune"]);
+}
+
+/// L'app de bureau montre les captures d'une app qui n'est pas encore en ligne.
+#[test]
+fn a_screenshot_is_read_back_with_the_token() {
+    let image = png(320, 400, 7);
+    let mut state = without_listing();
+    let id = state.add_screenshot("test-app", &image, "");
+    let server = FakeServer::start(state);
+    let url = ServerUrl::parse(&server.url).unwrap();
+    let api = Api::new(url, Token::parse("amk_essai_complet").unwrap()).unwrap();
+    let app = "test-app".parse().unwrap();
+    assert_eq!(api.screenshot_image(&app, &id).unwrap(), image);
+    let unknown = api.screenshot_image(&app, "inconnue").unwrap_err();
+    assert_eq!(unknown.code(), Some("not_found"));
 }

@@ -57,7 +57,7 @@ Informations facultatives. Si la même information arrive par paramètre et par 
   - `notes` et `min_os_version` sont absents s'ils sont vides.
   - `pub_date` est en RFC 3339 UTC.
   - Tauri ignore les autres champs, qu'il expose dans `rawJson`.
-- `400` si la version, la cible, l'arch ou le `bundle_type` sont illisibles ; `404` si l'app est inconnue ou archivée.
+- `400` si la version, la cible, l'arch ou le `bundle_type` sont illisibles ; `404` si l'app est inconnue, archivée, ou en attente d'un superadmin ([API.md](API.md), « App en attente »).
   - Un `bundle_type` est illisible quand ce n'est le nom d'aucun type d'artefact : `flatpak`, par exemple, ou un `{{bundle_type}}` que le client n'a pas remplacé. Un type connu qui ne peut pas servir ce client ne donne pas d'erreur, mais 204 (« Choix de la mise à jour », règle 2).
 - Un client qui reçoit une version qui n'est pas plus récente que la sienne, ou une bêta alors qu'il suit le canal stable, la traite comme « à jour ». C'est une incohérence du serveur, pas une erreur à montrer.
   - Corps d'erreur : `{"error": "<code>", "message": "<texte>"}`.
@@ -91,7 +91,8 @@ Implémenté dans `crates/am-server/src/resolve.rs`.
   - versions publiées : public ;
   - brouillons : session d'administration avec accès à l'app, sinon 404 ;
   - versions retirées : `410 Gone` ;
-  - app archivée : 404, quel que soit l'état de la version.
+  - app archivée : 404, quel que soit l'état de la version ;
+  - app en attente d'un superadmin : 404, sauf pour une session d'administration qui voit l'app, sans cache partagé.
 - **En-têtes de réponse** :
   - `Content-Type: application/octet-stream` ;
   - `Content-Disposition: attachment; filename="<nom assaini>"` ;
@@ -107,8 +108,8 @@ Implémenté dans `crates/am-server/src/resolve.rs`.
 | Route | Réponse |
 |---|---|
 | `GET /api/v1/site` | `{"title": "…"}`, le titre de la page publique (réglage `public_title`) |
-| `GET /api/v1/catalog` | tableau des apps visibles : listées et non archivées |
-| `GET /api/v1/catalog/{app}`, avec `?channel=beta` en option | fiche d'une app visible ; 404 `not_found` si l'app est inconnue, archivée ou non listée |
+| `GET /api/v1/catalog` | tableau des apps visibles : listées, confirmées et non archivées |
+| `GET /api/v1/catalog/{app}`, avec `?channel=beta` en option | fiche d'une app visible ; 404 `not_found` si l'app est inconnue, archivée, non listée ou en attente |
 | `GET /api/v1/catalog/{app}/icon.png` | `image/png` ; 404 sans icône |
 | `GET /api/v1/catalog/{app}/screenshots/{id}.png` | `image/png`, avec `Cache-Control: public, max-age=31536000, immutable` (une capture ne change jamais, elle se remplace) ; 404 si l'app n'est pas visible ou la capture inconnue |
 
@@ -135,11 +136,18 @@ Implémenté dans `crates/am-server/src/resolve.rs`.
         "min_os_version": "14.0"
       }
     ]
+  },
+  "screenshot": {
+    "url": "https://maj.example.fr/api/v1/catalog/translate/screenshots/01JB8Z6T3KQ4N5V7W9X0Y1Z2B4.png",
+    "width": 2400,
+    "height": 1520,
+    "caption": "La fenêtre de traduction"
   }
 }
 ```
 
 - `icon_url` vaut `null` sans icône.
+- `screenshot`, dans la liste seulement, est la première capture d'écran de l'app, ou `null` si elle n'en a pas.
 - `latest` donne la dernière version stable publiée, ou `null` s'il n'y en a pas.
 - `downloads` donne le meilleur installeur de chaque plateforme (`os` et `arch` tels que publiés, `universal` compris) :
   - `dmg` plutôt que `app` ;
@@ -150,7 +158,7 @@ Implémenté dans `crates/am-server/src/resolve.rs`.
 - `min_os_version` est absent quand il est inconnu ; `sha256` est en hexadécimal.
 - Toutes les URL sont absolues, construites avec `AM_PUBLIC_URL`.
 
-**Fiche d'une app** : les mêmes champs, plus :
+**Fiche d'une app** : les mêmes champs, sauf `screenshot`, plus :
 - `latest.notes`, les notes en Markdown de cette version (chaîne, éventuellement vide). Avec `?channel=beta`, `latest` est la plus haute version publiée, stable ou bêta, et `latest.channel` le dit.
 - `history`, les 20 dernières versions stables publiées, de la plus récente à la plus ancienne, chacune sous la forme `{version, pub_date, notes}`.
 - `screenshots`, les captures d'écran dans l'ordre d'affichage, chacune sous la forme `{url, width, height, caption}` ; un tableau vide s'il n'y en a pas. `caption` est du texte brut, éventuellement vide.
@@ -209,6 +217,7 @@ L'enveloppe base64 peut être entourée de blancs à la lecture. Le serveur, lui
 - Les composants sont des entiers sans zéro initial, comme en SemVer.
 - Une pré-version est permise (`1.4.0-beta.2`).
 - Les métadonnées de build (`+…`) sont refusées pour une version publiée, et ignorées dans une version envoyée par un client.
+- Le serveur refuse une version de plus de 128 caractères (400 `version_invalid`), publiée ou envoyée par un client.
 
 La forme canonique, sans `v` et à 3 composants, est la seule que le serveur annonce, et la seule que l'outil signe : Tauri lit les versions strictement.
 
@@ -236,6 +245,7 @@ Les cas de test communs à Rust et Swift sont dans `fixtures/versions.json`.
 | `linux` | `appimage`, `deb`, `rpm` | même type que l'installation | `appimage`, puis `deb`, puis `rpm` |
 
 - L'arch `universal` n'existe que sur `darwin` : un binaire universel sert `aarch64` et `x86_64`.
+- Tout artefact est signé par la clé de l'app, `dmg` compris, et le serveur le vérifie à la réception. Personne ne vérifie la signature d'un DMG après lui : elle empêche un jeton volé de changer ce que télécharge un visiteur, pas un serveur compromis.
 - L'archive `.app.tar.gz` contient un seul dossier `Nom.app/` à sa racine, avec les liens symboliques conservés et sans fichiers AppleDouble `._*`.
 
 ## Statistiques
@@ -249,6 +259,7 @@ Les cas de test communs à Rust et Swift sont dans `fixtures/versions.json`.
   - seul `HMAC-SHA256(clé du jour, app ‖ identifiant)`, tronqué à 16 octets, est gardé. L'app y entre par son identifiant en base, sur 8 octets gros-boutiens, suivi des 36 caractères de l'identifiant ;
   - une installation compte une fois par jour (UTC) et par app, sous la dernière version, le dernier canal et la dernière plateforme vus ce jour-là ;
   - chaque vérification est comptée, avec ou sans identifiant, par jour, version, canal, OS, arch et type de bundle : ce compteur ne désigne aucune installation ;
+  - la route est publique, et une version comme un identifiant s'inventent. Par jour et par app, le serveur compte donc au plus 20 versions qu'il ne connaît pas, et 100 000 installations distinctes. Au-delà, la réponse reste la même, mais rien n'est enregistré ;
   - chaque nuit, il agrège la journée close, puis efface ces empreintes et la clé du jour ;
   - les copies de la base (sauvegardes, copie d'avant migration) ne contiennent ni empreintes ni clés du jour : une copie gardée des mois permettrait sinon de relier les jours entre eux ;
   - aucune adresse IP n'est conservée.
@@ -504,7 +515,7 @@ Le serveur répond comme un registre en lecture seule : c'est le sous-ensemble d
 | `GET` ou `HEAD /v2/{app}/{image}/blobs/{digest}` | la couche ou la configuration |
 
 - **Segments** :
-  - `{app}` est le slug d'une app `stack` non archivée ;
+  - `{app}` est le slug d'une app `stack` confirmée et non archivée ;
   - `{image}` est un nom d'image ;
   - `{digest}` est `sha256:<64 hex minuscules>`. Une étiquette (`latest`) donne `MANIFEST_UNKNOWN`.
 - **Accès** : un objet est servi si au moins une version publiée de l'app déclare cette image (`images`) avec une empreinte qui y mène : l'index, ses manifestes, puis leur configuration et leurs couches. Les brouillons et les versions retirées ne servent rien. Il n'y a pas d'authentification : l'accès est ouvert comme celui de `/dl`.

@@ -127,6 +127,12 @@ impl Home {
         self.0.join("key-passwords.json")
     }
 
+    /// Clé d'API de Claude, quand elle est rangée dans un fichier plutôt que dans le trousseau
+    /// (`APPSMARKET_CREDENTIALS=file`, pour les essais).
+    pub fn claude_file(&self) -> PathBuf {
+        self.0.join("claude.json")
+    }
+
     /// Réglages retenus d'une fois sur l'autre : la base KeePassXC.
     pub fn config_file(&self) -> PathBuf {
         self.0.join("config.json")
